@@ -229,21 +229,12 @@ export function playCardAction(room, playerId, cardId, movieName) {
   const topCard = room.discardPile[room.discardPile.length - 1];
   const dbCheck = verifySharedMovie(topCard.charId, cardId, trimmedMovie);
 
-  if (room.settings.verificationMode === 'verified') {
-    const knownMovies = findSharedMovies(topCard.charId, cardId);
-    if (knownMovies.length > 0 && !dbCheck.matched) {
-      return {
-        error: `Not a match in TFI database for ${CHARACTER_MAP[topCard.charId]?.name} & ${CHARACTER_MAP[cardId]?.name}. Try another film or switch to Classic mode!`
-      };
-    }
-  }
-
-  // Remove card from hand temporarily and create pendingClaim (or auto-accept if verified & matched)
+  // Remove card from hand temporarily and create pendingClaim so players can check/vote
   currentPlayer.hand.splice(cardIdx, 1);
 
   const otherHumans = room.players.filter((p) => !p.isBot && p.id !== playerId);
-  if ((room.settings.verificationMode === 'verified' && dbCheck.matched) || otherHumans.length === 0) {
-    // Immediate accept!
+  if (otherHumans.length === 0) {
+    // Solo vs AI bots: bots auto-accept if DB matches, or if verified mode is off
     return finalizeClaimAccept(room, {
       playerId,
       playerName: currentPlayer.name,
@@ -257,7 +248,7 @@ export function playCardAction(room, playerId, cardId, movieName) {
     playerId,
     playerName: currentPlayer.name,
     cardId,
-    movieName: trimmedMovie,
+    movieName: dbCheck.matched ? dbCheck.movie.title : trimmedMovie,
     votes: {},
     dbMatch: dbCheck.matched,
     dbMovieTitle: dbCheck.movie?.title || null,
@@ -266,7 +257,16 @@ export function playCardAction(room, playerId, cardId, movieName) {
   resetTurnDeadline(room);
 
   const charName = CHARACTER_MAP[cardId]?.name || cardId;
-  addLog(room, `${currentPlayer.name} played ${charName} claiming "${trimmedMovie}" — Accept or Challenge?`);
+  const dbNote =
+    room.settings.verificationMode === 'verified'
+      ? dbCheck.matched
+        ? ' [✓ TFI DB Verified]'
+        : ' [⚠ Not in TFI DB]'
+      : '';
+  addLog(
+    room,
+    `${currentPlayer.name} played ${charName} claiming "${room.pendingClaim.movieName}"${dbNote} — Accept or Challenge?`
+  );
   return { ok: true, pending: true };
 }
 
@@ -376,6 +376,7 @@ export function sanitizeRoomForPlayer(room, viewerId) {
     discardCount: room.discardPile.length,
     currentTurnPlayerId: room.players[room.currentTurnIndex]?.id || null,
     turnDeadline: room.turnDeadline || null,
+    turnRemainingMs: room.turnDeadline ? Math.max(0, room.turnDeadline - Date.now()) : null,
     pendingClaim: room.pendingClaim,
     winner: room.winner,
     lastAction: room.lastAction,

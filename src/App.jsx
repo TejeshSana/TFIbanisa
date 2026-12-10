@@ -56,6 +56,7 @@ export default function App() {
 
   const [selectedCardId, setSelectedCardId] = useState(null);
   const [movieInput, setMovieInput] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     const serverUrl = import.meta.env.VITE_SERVER_URL || undefined;
@@ -103,18 +104,19 @@ export default function App() {
   const [secondsLeft, setSecondsLeft] = useState(null);
 
   useEffect(() => {
-    if (!room?.turnDeadline || room?.status !== 'playing' || room?.pendingClaim) {
+    if (room?.turnRemainingMs == null || room?.status !== 'playing' || room?.pendingClaim) {
       setSecondsLeft(null);
       return;
     }
+    const localDeadline = Date.now() + room.turnRemainingMs;
     const update = () => {
-      const rem = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
+      const rem = Math.max(0, Math.ceil((localDeadline - Date.now()) / 1000));
       setSecondsLeft(rem);
     };
     update();
     const id = setInterval(update, 250);
     return () => clearInterval(id);
-  }, [room?.turnDeadline, room?.status, room?.pendingClaim]);
+  }, [room?.turnRemainingMs, room?.turnDeadline, room?.currentTurnPlayerId, room?.status, room?.pendingClaim]);
 
   // Clear selection if turn changes or card no longer in hand
   useEffect(() => {
@@ -188,11 +190,20 @@ export default function App() {
 
   function handlePlayCard(e) {
     e.preventDefault();
-    if (!selectedCardId || !movieInput.trim()) return;
+    if (isSubmitting || !selectedCardId) return;
+    if (!movieInput.trim()) {
+      setErrorMsg('Type the Telugu movie name first!');
+      return;
+    }
+    setIsSubmitting(true);
+    setErrorMsg('');
+    const safety = setTimeout(() => setIsSubmitting(false), 6000);
     socketRef.current.emit(
       'game:playCard',
       { cardId: selectedCardId, movieName: movieInput.trim() },
       (res) => {
+        clearTimeout(safety);
+        setIsSubmitting(false);
         if (res?.error) setErrorMsg(res.error);
         else {
           playCardSlap();
@@ -473,7 +484,7 @@ export default function App() {
                   <p className="setting-hint">
                     {room.settings.verificationMode === 'classic'
                       ? 'Play any film and let the table Accept or Challenge! Real DB matches auto-win challenges.'
-                      : 'Instant automatic filmography check for faster games.'}
+                      : 'TFI DB checks every play and labels it Verified or Unverified, while players can still Accept or Challenge.'}
                   </p>
                 </div>
 
@@ -598,6 +609,14 @@ export default function App() {
 
           {/* CENTER FELT ARENA */}
           <div className="center-felt">
+            {secondsLeft !== null && (
+              <div className={`felt-timer-row ${isMyTurn ? 'my-turn' : ''}`}>
+                <span>{isMyTurn ? 'Your Turn' : `${activePlayer?.name}'s Turn`}</span>
+                <span className={`timer-badge ${secondsLeft <= 10 ? 'urgent' : ''}`}>
+                  ⏱ {secondsLeft}s
+                </span>
+              </div>
+            )}
             <div className="pile-group">
               <div className="pile-slot">
                 <div className="pile-label">DRAW PILE</div>
@@ -644,6 +663,13 @@ export default function App() {
                     <Film size={16} />
                     <span>&ldquo;{pending.movieName}&rdquo;</span>
                   </div>
+                  {room.settings.verificationMode === 'verified' && (
+                    <div className={`db-status-badge ${pending.dbMatch ? 'verified' : 'unverified'}`}>
+                      {pending.dbMatch
+                        ? '✓ Verified in TFI DB'
+                        : '⚠ Not in TFI DB — Players Decide'}
+                    </div>
+                  )}
                   {pending.playerId === myId ? (
                     <div className="claim-waiting">Waiting for table to Accept or Challenge...</div>
                   ) : iAlreadyVoted ? (
@@ -721,9 +747,13 @@ export default function App() {
                 </div>
               )}
 
-              <button type="submit" className="primary-btn slap-btn">
+              <button
+                type="submit"
+                className="primary-btn slap-btn"
+                disabled={isSubmitting || !movieInput.trim()}
+              >
                 <Send size={16} />
-                <span>Slap Card!</span>
+                <span>{isSubmitting ? 'Slapping...' : 'Slap Card!'}</span>
               </button>
             </form>
           )}
