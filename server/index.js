@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -230,10 +231,20 @@ io.on('connection', (socket) => {
   });
 });
 
-app.use(express.static(distPath));
-app.get('*', (req, res) => {
-  res.sendFile(path.join(distPath, 'index.html'));
+app.get('/health', (req, res) => {
+  res.json({ ok: true });
 });
+
+if (fs.existsSync(distPath)) {
+  app.use(express.static(distPath));
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    res.json({ status: 'TFI Banisa Online backend running' });
+  });
+}
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {

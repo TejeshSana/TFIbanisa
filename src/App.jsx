@@ -58,7 +58,8 @@ export default function App() {
   const [movieInput, setMovieInput] = useState('');
 
   useEffect(() => {
-    const socket = io();
+    const serverUrl = import.meta.env.VITE_SERVER_URL || undefined;
+    const socket = io(serverUrl);
     socketRef.current = socket;
 
     socket.on('connect', () => {
