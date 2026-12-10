@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { CHARACTERS, CHARACTER_MAP, MOVIES, findSharedMovies } from '../shared/tfiData.js';
 import TfiCard, { TfiCardBack } from './components/TfiCard.jsx';
+import OpponentSeat from './components/OpponentSeat.jsx';
 import RosterModal from './components/RosterModal.jsx';
 import HowToPlayModal from './components/HowToPlayModal.jsx';
 import {
@@ -519,6 +520,32 @@ export default function App() {
   const pending = room.pendingClaim;
   const iAlreadyVoted = pending?.votes?.[myId] === 'accept';
 
+  // Arrange opponents clockwise around the table (left, top, right)
+  const myIndex = room.players.findIndex((p) => p.id === myId);
+  const orderedOpponents =
+    myIndex >= 0
+      ? [
+          ...room.players.slice(myIndex + 1),
+          ...room.players.slice(0, myIndex)
+        ]
+      : room.players;
+
+  const leftSeats = [];
+  const topSeats = [];
+  const rightSeats = [];
+  if (orderedOpponents.length === 1) {
+    topSeats.push(orderedOpponents[0]);
+  } else if (orderedOpponents.length === 2) {
+    leftSeats.push(orderedOpponents[0]);
+    rightSeats.push(orderedOpponents[1]);
+  } else {
+    orderedOpponents.forEach((p, idx) => {
+      if (idx === 0 || (orderedOpponents.length >= 5 && idx === 1)) leftSeats.push(p);
+      else if (idx === orderedOpponents.length - 1 || (orderedOpponents.length >= 6 && idx === orderedOpponents.length - 2)) rightSeats.push(p);
+      else topSeats.push(p);
+    });
+  }
+
   return (
     <div className="app-shell table-shell">
       <div className="cinema-bg" />
@@ -609,43 +636,86 @@ export default function App() {
 
           {/* CENTER FELT ARENA */}
           <div className="center-felt">
-            {secondsLeft !== null && (
-              <div className={`felt-timer-row ${isMyTurn ? 'my-turn' : ''}`}>
-                <span>{isMyTurn ? 'Your Turn' : `${activePlayer?.name}'s Turn`}</span>
-                <span className={`timer-badge ${secondsLeft <= 10 ? 'urgent' : ''}`}>
-                  ⏱ {secondsLeft}s
-                </span>
+            {topSeats.length > 0 && (
+              <div className="felt-top-seats">
+                {topSeats.map((p) => (
+                  <OpponentSeat
+                    key={p.id}
+                    player={p}
+                    isTurn={p.id === room.currentTurnPlayerId && room.status === 'playing'}
+                    secondsLeft={secondsLeft}
+                  />
+                ))}
               </div>
             )}
-            <div className="pile-group">
-              <div className="pile-slot">
-                <div className="pile-label">DRAW PILE</div>
-                <TfiCardBack
-                  size="md"
-                  badgeText={`${room.deckCount} left`}
-                  onClick={isMyTurn ? handleDrawCard : undefined}
-                />
-                {isMyTurn && (
-                  <button type="button" className="draw-cta" onClick={handleDrawCard}>
-                    No Match? Draw
-                  </button>
+
+            <div className="felt-middle-row">
+              {leftSeats.length > 0 && (
+                <div className="felt-side-seats felt-left">
+                  {leftSeats.map((p) => (
+                    <OpponentSeat
+                      key={p.id}
+                      player={p}
+                      isTurn={p.id === room.currentTurnPlayerId && room.status === 'playing'}
+                      secondsLeft={secondsLeft}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="felt-center-core">
+                {secondsLeft !== null && (
+                  <div className={`felt-timer-row ${isMyTurn ? 'my-turn' : ''}`}>
+                    <span>{isMyTurn ? 'Your Turn' : `${activePlayer?.name}'s Turn`}</span>
+                    <span className={`timer-badge ${secondsLeft <= 10 ? 'urgent' : ''}`}>
+                      ⏱ {secondsLeft}s
+                    </span>
+                  </div>
                 )}
+                <div className="pile-group">
+                  <div className="pile-slot">
+                    <div className="pile-label">DRAW PILE</div>
+                    <TfiCardBack
+                      size="md"
+                      badgeText={`${room.deckCount} left`}
+                      onClick={isMyTurn ? handleDrawCard : undefined}
+                    />
+                    {isMyTurn && (
+                      <button type="button" className="draw-cta" onClick={handleDrawCard}>
+                        No Match? Draw
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="pile-slot">
+                    <div className="pile-label">CENTER CARD</div>
+                    {topCardId && (
+                      <TfiCard
+                        charId={topCardId}
+                        size="lg"
+                        subLabel={
+                          room.topCard?.movieName
+                            ? `via "${room.topCard.movieName}"`
+                            : undefined
+                        }
+                      />
+                    )}
+                  </div>
+                </div>
               </div>
 
-              <div className="pile-slot">
-                <div className="pile-label">CENTER CARD</div>
-                {topCardId && (
-                  <TfiCard
-                    charId={topCardId}
-                    size="lg"
-                    subLabel={
-                      room.topCard?.movieName
-                        ? `via "${room.topCard.movieName}"`
-                        : undefined
-                    }
-                  />
-                )}
-              </div>
+              {rightSeats.length > 0 && (
+                <div className="felt-side-seats felt-right">
+                  {rightSeats.map((p) => (
+                    <OpponentSeat
+                      key={p.id}
+                      player={p}
+                      isTurn={p.id === room.currentTurnPlayerId && room.status === 'playing'}
+                      secondsLeft={secondsLeft}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* PENDING CLAIM MODAL / BANNER */}

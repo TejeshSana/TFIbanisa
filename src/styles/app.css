@@ -667,12 +667,117 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: 16px;
   background: radial-gradient(ellipse at center, rgba(66, 12, 28, 0.55), rgba(18, 3, 7, 0.4));
   border: 1px solid var(--border);
   border-radius: 24px;
-  padding: 20px;
+  padding: 18px 22px;
   min-height: 260px;
+}
+
+.felt-top-seats {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.felt-middle-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.felt-side-seats {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+  min-width: 145px;
+}
+
+.felt-center-core {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.table-seat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  transition: transform 0.2s ease;
+}
+
+.table-seat.active-turn {
+  transform: scale(1.04);
+}
+
+.seat-fan {
+  position: relative;
+  height: 46px;
+  width: 110px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mini-card-back {
+  position: absolute;
+  width: 30px;
+  height: 44px;
+  border-radius: 6px;
+  background: linear-gradient(145deg, #2d0913, #120307);
+  border: 1px solid rgba(245, 197, 66, 0.5);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55);
+  display: grid;
+  place-items: center;
+  color: var(--gold);
+  font-size: 11px;
+  transform: translate(var(--tx, 0px), var(--ty, 0px)) rotate(var(--rot, 0deg));
+  transition: transform 0.2s ease;
+}
+
+.table-seat.active-turn .mini-card-back {
+  border-color: var(--gold);
+  box-shadow: 0 4px 14px rgba(245, 197, 66, 0.25);
+}
+
+.seat-card-plate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(12, 2, 5, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.table-seat.active-turn .seat-card-plate {
+  border-color: var(--gold);
+  box-shadow: 0 0 18px rgba(245, 197, 66, 0.3);
+}
+
+.seat-timer {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 197, 66, 0.2);
+  color: var(--gold);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.seat-timer.urgent {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
 }
 
 .pile-group {
@@ -1068,8 +1173,9 @@ body {
 }
 
 .card-era {
-  font-size: 9px;
-  color: rgba(255, 255, 255, 0.55);
+  font-size: 8px;
+  color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
 }
 
 .card-portrait-ring {
@@ -1383,7 +1489,17 @@ body {
   font-size: 14px;
 }
 
+@media (min-width: 901px) {
+  .opponents-strip {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
+  .felt-top-seats,
+  .felt-side-seats {
+    display: none;
+  }
   .hero-container,
   .lobby-grid,
   .table-layout {
