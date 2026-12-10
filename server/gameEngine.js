@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto';
 import { CHARACTERS, CHARACTER_MAP, findSharedMovies, verifySharedMovie } from '../shared/tfiData.js';
 
 const BOT_NAMES = [
@@ -23,9 +24,11 @@ const AVATAR_COLORS = [
 
 export function shuffle(arr) {
   const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = randomInt(0, i + 1);
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
   }
   return copy;
 }
@@ -134,14 +137,27 @@ export function startGame(room) {
   if (room.players.length < 2) {
     return { error: 'Need at least 2 players (or add an AI Bot) to start!' };
   }
-  const deck = shuffle(CHARACTERS.map((c) => c.id));
+  if (!room.recentlyDealt) room.recentlyDealt = new Set();
+
+  const allIds = CHARACTERS.map((c) => c.id);
   const handSize = Number(room.settings.handSize) || 6;
+  const neededForDeal = room.players.length * handSize + 1;
+
+  let fresh = shuffle(allIds.filter((id) => !room.recentlyDealt.has(id)));
+  if (fresh.length < neededForDeal) {
+    room.recentlyDealt.clear();
+    fresh = shuffle(allIds);
+  }
+  const used = shuffle(allIds.filter((id) => room.recentlyDealt.has(id)));
+  const deck = [...fresh, ...used];
 
   for (const player of room.players) {
     player.hand = deck.splice(0, handSize);
+    for (const cid of player.hand) room.recentlyDealt.add(cid);
   }
 
   const firstCard = deck.shift();
+  if (firstCard) room.recentlyDealt.add(firstCard);
   room.deck = deck;
   room.discardPile = [
     {
@@ -200,7 +216,13 @@ export function skipTurnTimeout(room) {
   if (room.status !== 'playing' || room.pendingClaim || room.players.length === 0) return null;
   const currentPlayer = room.players[room.currentTurnIndex];
   if (currentPlayer) {
-    addLog(room, `⏱️ ${currentPlayer.name} ran out of time (60s) — turn skipped!`);
+    const penalty = drawOneCard(room);
+    if (penalty) {
+      currentPlayer.hand.push(penalty);
+      addLog(room, `⏱️ ${currentPlayer.name} ran out of time (60s) — drew 1 penalty card & turn skipped!`);
+    } else {
+      addLog(room, `⏱️ ${currentPlayer.name} ran out of time (60s) — turn skipped!`);
+    }
   }
   room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
   resetTurnDeadline(room);
