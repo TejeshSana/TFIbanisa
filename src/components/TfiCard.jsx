@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Crown, Sparkles, Laugh, Clapperboard, Music, Flame, Drama } from 'lucide-react';
 import { CHARACTER_MAP, CATEGORY_STYLES } from '../../shared/tfiData.js';
+import { CHARACTER_IMAGES } from '../../shared/characterImages.js';
 
 const CATEGORY_ICONS = {
   Hero: Crown,
@@ -47,12 +48,14 @@ export default function TfiCard({
   onClick,
   subLabel
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
   const char = CHARACTER_MAP[charId];
   if (!char) return null;
 
   const catStyle = CATEGORY_STYLES[char.category] || CATEGORY_STYLES.Hero;
   const Icon = CATEGORY_ICONS[char.category] || Crown;
   const initials = getInitials(char.name);
+  const imageUrl = !imgFailed ? CHARACTER_IMAGES[charId] : null;
 
   return (
     <button
@@ -77,13 +80,26 @@ export default function TfiCard({
           <span className="card-era">{char.era}</span>
         </div>
 
-        <div className="card-portrait-ring">
-          <div className="card-portrait-glow" />
-          <div className="card-monogram">{initials}</div>
-          <div className="card-portrait-icon">
-            <Icon size={size === 'lg' ? 22 : size === 'sm' ? 14 : 18} />
+        {imageUrl ? (
+          <div className="card-photo-wrap">
+            <img
+              src={imageUrl}
+              alt={char.name}
+              className="card-photo"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+            />
           </div>
-        </div>
+        ) : (
+          <div className="card-portrait-ring">
+            <div className="card-portrait-glow" />
+            <div className="card-monogram">{initials}</div>
+            <div className="card-portrait-icon">
+              <Icon size={size === 'lg' ? 22 : size === 'sm' ? 14 : 18} />
+            </div>
+          </div>
+        )}
 
         <div className="card-info">
           <div className="card-name">{char.name}</div>

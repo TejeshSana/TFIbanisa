@@ -123,6 +123,13 @@ export function removePlayerFromRoom(room, playerId) {
   }
 }
 
+export const TURN_TIMEOUT_MS = 60000;
+
+function resetTurnDeadline(room) {
+  room.turnDeadline =
+    room.status === 'playing' && !room.pendingClaim ? Date.now() + TURN_TIMEOUT_MS : null;
+}
+
 export function startGame(room) {
   if (room.players.length < 2) {
     return { error: 'Need at least 2 players (or add an AI Bot) to start!' };
@@ -148,6 +155,7 @@ export function startGame(room) {
   room.pendingClaim = null;
   room.winner = null;
   room.status = 'playing';
+  resetTurnDeadline(room);
 
   const firstChar = CHARACTER_MAP[firstCard]?.name || firstCard;
   addLog(room, `Round ${room.round} started! Opening card: ${firstChar}`);
@@ -184,6 +192,18 @@ export function drawCardAction(room, playerId) {
   }
 
   room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+  resetTurnDeadline(room);
+  return { ok: true };
+}
+
+export function skipTurnTimeout(room) {
+  if (room.status !== 'playing' || room.pendingClaim || room.players.length === 0) return null;
+  const currentPlayer = room.players[room.currentTurnIndex];
+  if (currentPlayer) {
+    addLog(room, `⏱️ ${currentPlayer.name} ran out of time (60s) — turn skipped!`);
+  }
+  room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+  resetTurnDeadline(room);
   return { ok: true };
 }
 
@@ -243,6 +263,7 @@ export function playCardAction(room, playerId, cardId, movieName) {
     dbMovieTitle: dbCheck.movie?.title || null,
     createdAt: Date.now()
   };
+  resetTurnDeadline(room);
 
   const charName = CHARACTER_MAP[cardId]?.name || cardId;
   addLog(room, `${currentPlayer.name} played ${charName} claiming "${trimmedMovie}" — Accept or Challenge?`);
@@ -267,11 +288,13 @@ export function finalizeClaimAccept(room, claimData) {
     room.status = 'finished';
     room.winner = { id: player.id, name: player.name };
     player.score += 1;
+    resetTurnDeadline(room);
     addLog(room, `🏆 ${player.name} emptied their hand and won Round ${room.round}!`);
     return { ok: true, won: true };
   }
 
   room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+  resetTurnDeadline(room);
   return { ok: true };
 }
 
@@ -306,6 +329,7 @@ export function voteClaimAction(room, voterId, decision) {
       `❌ ${voter.name} challenged ${claim.playerName}'s "${claim.movieName}"! Card returned + 1 penalty card drawn.`
     );
     room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+    resetTurnDeadline(room);
     return { ok: true, challenged: true };
   }
 
@@ -351,6 +375,7 @@ export function sanitizeRoomForPlayer(room, viewerId) {
     topCard,
     discardCount: room.discardPile.length,
     currentTurnPlayerId: room.players[room.currentTurnIndex]?.id || null,
+    turnDeadline: room.turnDeadline || null,
     pendingClaim: room.pendingClaim,
     winner: room.winner,
     lastAction: room.lastAction,

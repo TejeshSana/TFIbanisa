@@ -15,6 +15,7 @@ import {
   voteClaimAction,
   finalizeClaimAccept,
   runBotTurn,
+  skipTurnTimeout,
   sanitizeRoomForPlayer,
   addLog
 } from './gameEngine.js';
@@ -33,6 +34,7 @@ const rooms = new Map();
 const socketToRoom = new Map();
 const botTimers = new Map();
 const claimTimers = new Map();
+const turnTimers = new Map();
 
 function broadcastRoom(room) {
   for (const player of room.players) {
@@ -42,6 +44,7 @@ function broadcastRoom(room) {
   }
   scheduleBotIfNeeded(room);
   scheduleClaimTimeoutIfNeeded(room);
+  scheduleTurnTimeoutIfNeeded(room);
 }
 
 function scheduleBotIfNeeded(room) {
@@ -83,6 +86,27 @@ function scheduleClaimTimeoutIfNeeded(room) {
   }, 15000);
 
   claimTimers.set(room.code, timer);
+}
+
+function scheduleTurnTimeoutIfNeeded(room) {
+  if (turnTimers.has(room.code)) {
+    clearTimeout(turnTimers.get(room.code));
+    turnTimers.delete(room.code);
+  }
+  if (room.status !== 'playing' || room.pendingClaim || !room.turnDeadline) return;
+
+  const deadline = room.turnDeadline;
+  const delay = Math.max(0, deadline - Date.now());
+  const timer = setTimeout(() => {
+    turnTimers.delete(room.code);
+    const activeRoom = rooms.get(room.code);
+    if (!activeRoom || activeRoom.status !== 'playing' || activeRoom.pendingClaim) return;
+    if (activeRoom.turnDeadline !== deadline) return;
+    skipTurnTimeout(activeRoom);
+    broadcastRoom(activeRoom);
+  }, delay);
+
+  turnTimers.set(room.code, timer);
 }
 
 io.on('connection', (socket) => {
@@ -225,6 +249,7 @@ io.on('connection', (socket) => {
       rooms.delete(code);
       if (botTimers.has(code)) clearTimeout(botTimers.get(code));
       if (claimTimers.has(code)) clearTimeout(claimTimers.get(code));
+      if (turnTimers.has(code)) clearTimeout(turnTimers.get(code));
     } else {
       broadcastRoom(room);
     }

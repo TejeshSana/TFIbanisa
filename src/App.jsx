@@ -100,6 +100,22 @@ export default function App() {
   const isMyTurn = room?.status === 'playing' && room?.currentTurnPlayerId === myId && !room?.pendingClaim;
   const topCardId = room?.topCard?.charId || null;
 
+  const [secondsLeft, setSecondsLeft] = useState(null);
+
+  useEffect(() => {
+    if (!room?.turnDeadline || room?.status !== 'playing' || room?.pendingClaim) {
+      setSecondsLeft(null);
+      return;
+    }
+    const update = () => {
+      const rem = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
+      setSecondsLeft(rem);
+    };
+    update();
+    const id = setInterval(update, 250);
+    return () => clearInterval(id);
+  }, [room?.turnDeadline, room?.status, room?.pendingClaim]);
+
   // Clear selection if turn changes or card no longer in hand
   useEffect(() => {
     if (!isMyTurn || !me?.hand?.includes(selectedCardId)) {
@@ -516,6 +532,11 @@ export default function App() {
             <span className="your-turn-glow">★ YOUR TURN — Match {CHARACTER_MAP[topCardId]?.name}</span>
           ) : (
             <span>Waiting on {activePlayer?.name}...</span>
+          )}
+          {secondsLeft !== null && (
+            <span className={`timer-badge ${secondsLeft <= 10 ? 'urgent' : ''}`}>
+              ⏱ {secondsLeft}s
+            </span>
           )}
         </div>
 
