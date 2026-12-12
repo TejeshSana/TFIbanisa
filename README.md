@@ -16,7 +16,14 @@ During development run `npm run dev` (server on :3000) and `npm run dev:client` 
 npm test           # engine unit tests + multi-client socket integration tests
 ```
 
-Environment variables: `PORT` (default 3000), `CORS_ORIGIN` (comma-separated, default `*`), `VITE_SERVER_URL` (client build, if the API is on another host).
+Environment variables:
+
+- `PORT` (default 3000)
+- `CORS_ORIGIN` — comma-separated allowed origins (default `*`)
+- `TRUST_PROXY=1` — set **only** when running behind exactly one reverse proxy (Render, Railway, nginx…) that appends `X-Forwarded-For`; per-IP limits then use the proxy-reported client IP. Without a proxy, leave it unset.
+- `VITE_SERVER_URL` — client build only, if the API lives on another host.
+
+Game state lives in server memory: a restart/redeploy ends running tables. Run it under a process manager (Docker, systemd, PM2, or your host's) — the server exits on an unexpected error so it can be restarted cleanly.
 
 ## Game modes
 
@@ -36,6 +43,14 @@ Host also picks cards per player (4 / 6 / 8) and verification (table vote, or TF
 - A dropped player is shown as *reconnecting*; their seat is kept for 2 min in the lobby and 5 min during a round. Their turn timer keeps running, and they never block a vote.
 - Opening the same table in a second tab moves the seat there; the first tab offers "Play here instead".
 - Only **Leave** (with confirmation) or an expired grace period removes a player. Leaving returns their cards to the deck.
+
+## Hardening
+
+- Per-socket rate limiting (floods get cut off), per-IP caps on connections (40) and table creation (20 / 10 min)
+- All input validated server-side (names, codes, settings, card ids); other players' hands are never sent to clients
+- Votes carry a claim id so a late click can't hit the next play; offline voters keep a claim open until its 15 s timer
+- An offline player's turn is cut to 10 s; an offline host hands over to an online player after 20 s
+- React error boundary so a render error never leaves a blank screen
 
 ## Project layout
 
