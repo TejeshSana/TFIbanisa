@@ -2,6 +2,28 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 
 const SESSION_KEY = 'tfi.session.v2';
+const PENDING_LEAVE_KEY = 'tfi.pendingLeave';
+
+// One id per page load (not sessionStorage: "Duplicate tab" copies that).
+const TAB_ID = (globalThis.crypto?.randomUUID?.() || `${Date.now()}${Math.random()}`).replace(/[^A-Za-z0-9]/g, '').slice(0, 32);
+
+const ls = {
+  get(k) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set(k, v) {
+    try {
+      if (v == null) localStorage.removeItem(k);
+      else localStorage.setItem(k, v);
+    } catch {
+      /* ignore */
+    }
+  }
+};
 
 function readSession() {
   try {
@@ -46,6 +68,8 @@ export function useGameSocket({ onState, onNotice } = {}) {
   const [resuming, setResuming] = useState(Boolean(sessionRef.current));
   const [replaced, setReplaced] = useState(false);
   const replacedRef = useRef(false);
+  // A fresh page load is an explicit "play here"; automatic reconnects are not.
+  const takeoverRef = useRef(true);
 
   const setSession = useCallback((next) => {
     sessionRef.current = next;
@@ -57,7 +81,12 @@ export function useGameSocket({ onState, onNotice } = {}) {
   useEffect(() => {
     const socket = io(import.meta.env.VITE_SERVER_URL || undefined, {
       // Function form: re-evaluated on every reconnect so the latest token is used.
-      auth: (cb) => cb(sessionRef.current?.token ? { token: sessionRef.current.token } : {}),
+      auth: (cb) =>
+        cb(
+          sessionRef.current?.token
+            ? { token: sessionRef.current.token, tabId: TAB_ID, takeover: takeoverRef.current }
+            : { tabId: TAB_ID }
+        ),
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 4000,
@@ -67,11 +96,20 @@ export function useGameSocket({ onState, onNotice } = {}) {
 
     socket.on('connect', () => {
       setConnected(true);
-      if (!sessionRef.current) setResuming(false);
+      if (!sessionRef.current) {
+        setResuming(false);
+        takeoverRef.current = false;
+      }
+      // "Leave" pressed while offline: finish it now.
+      const pendingLeave = ls.get(PENDING_LEAVE_KEY);
+      if (pendingLeave) {
+        socket.emit('session:leave', { token: pendingLeave }, () => ls.set(PENDING_LEAVE_KEY, null));
+      }
     });
     socket.on('disconnect', () => setConnected(false));
 
     socket.on('session:resumed', () => {
+      takeoverRef.current = false;
       setResuming(false);
       replacedRef.current = false;
       setReplaced(false);
@@ -139,6 +177,7 @@ export function useGameSocket({ onState, onNotice } = {}) {
 
   /** Re-claim the seat in this tab after it was opened elsewhere. */
   const takeOver = useCallback(() => {
+    takeoverRef.current = true;
     replacedRef.current = false;
     setReplaced(false);
     setResuming(true);
@@ -156,7 +195,11 @@ export function useGameSocket({ onState, onNotice } = {}) {
       socketRef.current?.connect();
       return;
     }
-    if (sessionRef.current) await emit('room:leave', {}, 3000);
+    const token = sessionRef.current?.token;
+    if (token) {
+      const res = await emit('room:leave', {}, 3000);
+      if (res.error && res.code !== 'NO_ROOM') ls.set(PENDING_LEAVE_KEY, token); // retry on reconnect
+    }
     setSession(null);
     onStateRef.current?.(null);
   }, [emit, setSession]);

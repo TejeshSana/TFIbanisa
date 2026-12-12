@@ -82,6 +82,7 @@ export default function GameTable({
   const [submitting, setSubmitting] = useState(false);
   const [hintsOn, setHintsOn] = useState(true);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [votingOn, setVotingOn] = useState(null);
 
   const me = room.players.find((p) => p.id === myId) || null;
   const pending = room.pendingClaim;
@@ -129,6 +130,13 @@ export default function GameTable({
       setSelectedCardId(null);
       setMovieInput('');
     }
+  }
+
+  async function vote(decision) {
+    if (!pending || votingOn === pending.id) return;
+    setVotingOn(pending.id);
+    await emitAction('game:voteClaim', { decision, claimId: pending.id });
+    setVotingOn(null);
   }
 
   async function drawCard() {
@@ -311,14 +319,16 @@ export default function GameTable({
                       <button
                         type="button"
                         className="accept-btn"
-                        onClick={() => emitAction('game:voteClaim', { decision: 'accept' })}
+                        disabled={votingOn === pending.id}
+                        onClick={() => vote('accept')}
                       >
                         <Check size={16} /> Accept
                       </button>
                       <button
                         type="button"
                         className="challenge-btn"
-                        onClick={() => emitAction('game:voteClaim', { decision: 'challenge' })}
+                        disabled={votingOn === pending.id}
+                        onClick={() => vote('challenge')}
                       >
                         <ShieldAlert size={16} /> Challenge!
                       </button>

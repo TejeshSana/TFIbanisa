@@ -102,7 +102,7 @@ export default function App() {
   const emitAction = useCallback(
     async (event, payload) => {
       const res = await emit(event, payload);
-      if (res?.error) toast(res.error);
+      if (res?.error && !res.stale) toast(res.error);
       return res;
     },
     [emit, toast]

@@ -18,8 +18,12 @@ import {
   TURN_SECONDS,
   VERIFICATION_MODES,
   cardPoolFor,
-  getDifficulty
+  getDifficulty,
+  isDifficulty
 } from '../shared/modes.js';
+
+/** An offline player's turn is cut short so the table isn't held up. */
+export const OFFLINE_TURN_MS = 10 * 1000;
 
 const BOT_NAMES = ['Brahmi Bot', 'Jakkanna Bot', 'Guruji Bot', 'Power Bot', 'Rebel Bot', 'Icon Bot', 'Rowdy Bot'];
 
@@ -50,7 +54,7 @@ export function generateRoomCode() {
 /** Strip control chars / angle brackets, collapse whitespace, clamp length. */
 export function cleanText(value, max) {
   return String(value ?? '')
-    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .replace(/[\u0000-\u001f\u007f<>]|\p{Cf}/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max);
@@ -134,7 +138,7 @@ export function updateSettings(room, settings = {}, { silent = false } = {}) {
   const handSize = Number(settings.handSize);
   if (HAND_SIZES.includes(handSize)) s.handSize = handSize;
   if (VERIFICATION_MODES.includes(settings.verificationMode)) s.verificationMode = settings.verificationMode;
-  if (DIFFICULTIES[settings.difficulty] && settings.difficulty !== s.difficulty) {
+  if (isDifficulty(settings.difficulty) && settings.difficulty !== s.difficulty) {
     s.difficulty = settings.difficulty;
     if (!silent) addLog(room, `Difficulty set to ${DIFFICULTIES[s.difficulty].name}`);
   }
@@ -168,13 +172,21 @@ export function setPlayerConnected(room, playerId, connected) {
   const p = room.players.find((x) => x.id === playerId);
   if (!p || p.connected === connected) return false;
   p.connected = connected;
+  // If the player whose turn it is drops, don't make everyone wait a full turn.
+  if (!connected && room.status === 'playing' && !room.pendingClaim && currentPlayer(room)?.id === playerId) {
+    room.turnDeadline = Math.min(room.turnDeadline || Infinity, Date.now() + OFFLINE_TURN_MS);
+  }
   addLog(room, connected ? `${p.name} reconnected` : `${p.name} lost connection — holding their seat`);
   return true;
 }
 
-/** Players (other than the claimant) whose vote we wait for. */
+/**
+ * Players (other than the claimant) whose vote we wait for. Offline humans
+ * still in their grace period count too: a quick tab switch must not let a
+ * bluff slip through. The claim timer auto-accepts if they don't come back.
+ */
 export function eligibleVoters(room, claimantId) {
-  return room.players.filter((p) => !p.isBot && p.connected && p.id !== claimantId);
+  return room.players.filter((p) => !p.isBot && p.id !== claimantId);
 }
 
 export function removePlayerFromRoom(room, playerId, reason = 'left the table') {
@@ -195,6 +207,10 @@ export function removePlayerFromRoom(room, playerId, reason = 'left the table') 
     }
   }
 
+  if (room.status === 'finished' && room.players.length < MIN_PLAYERS) {
+    endRoundWithoutWinner(room, 'Not enough players left for another round.');
+    return { ok: true, ended: true };
+  }
   if (room.status !== 'playing') return { ok: true };
 
   if (room.players.length < MIN_PLAYERS) {
@@ -241,8 +257,13 @@ function endRoundWithoutWinner(room, message) {
 // ---------------------------------------------------------------- turns
 
 function resetTurnDeadline(room, now = Date.now()) {
-  room.turnDeadline =
-    room.status === 'playing' && !room.pendingClaim ? now + TURN_SECONDS * 1000 : null;
+  if (room.status !== 'playing' || room.pendingClaim) {
+    room.turnDeadline = null;
+    return;
+  }
+  const cur = currentPlayer(room);
+  const offline = cur && !cur.isBot && !cur.connected;
+  room.turnDeadline = now + (offline ? OFFLINE_TURN_MS : TURN_SECONDS * 1000);
 }
 
 function advanceTurn(room) {
@@ -277,6 +298,7 @@ export function startGame(room) {
   const used = shuffle(allIds.filter((id) => room.recentlyDealt.has(id)));
   const deck = [...fresh, ...used];
 
+  room.activePoolSize = allIds.length;
   for (const player of room.players) {
     player.hand = deck.splice(0, handSize);
     for (const cid of player.hand) room.recentlyDealt.add(cid);
@@ -303,6 +325,7 @@ export function startGame(room) {
 
 export function nextRound(room) {
   if (room.status !== 'finished') return { error: 'Round is not finished yet' };
+  if (room.players.length < MIN_PLAYERS) return { error: 'Need at least 2 players (add an AI Bot)' };
   room.round += 1;
   room.status = 'lobby';
   return startGame(room);
@@ -378,7 +401,9 @@ export function playCardAction(room, playerId, cardId, movieName) {
   const claimedTitle = dbCheck.matched ? dbCheck.movie.title : movie;
 
   player.hand.splice(cardIdx, 1);
+  room.claimSeq = (room.claimSeq || 0) + 1;
   const claim = {
+    id: room.claimSeq,
     playerId,
     playerName: player.name,
     cardId,
@@ -466,9 +491,13 @@ export function claimTimeout(room) {
   return finalizeClaimAccept(room, room.pendingClaim);
 }
 
-export function voteClaimAction(room, voterId, decision) {
+export function voteClaimAction(room, voterId, decision, claimId) {
   const claim = room.pendingClaim;
-  if (!claim) return { error: 'No pending claim' };
+  if (!claim) return { error: 'That play was already decided', stale: true };
+  // A vote for an earlier claim must never land on a newer one.
+  if (claimId != null && Number(claimId) !== claim.id) {
+    return { error: 'That play was already decided', stale: true };
+  }
   if (voterId === claim.playerId) return { error: 'You cannot vote on your own play' };
   const voter = room.players.find((p) => p.id === voterId);
   if (!voter || voter.isBot) return { error: 'Player not found' };
@@ -523,7 +552,7 @@ export function sanitizeRoomForPlayer(room, viewerId, now = Date.now()) {
     status: room.status,
     round: room.round,
     settings: { ...room.settings },
-    poolSize: cardPoolFor(room.settings.difficulty).length,
+    poolSize: room.status === 'lobby' ? cardPoolFor(room.settings.difficulty).length : room.activePoolSize,
     deckCount: room.deck.length,
     topCard,
     recentPlays: room.discardPile.slice(-5).reverse(),
@@ -533,6 +562,7 @@ export function sanitizeRoomForPlayer(room, viewerId, now = Date.now()) {
     claimRemainingMs: claim && room.claimDeadline ? Math.max(0, room.claimDeadline - now) : null,
     pendingClaim: claim
       ? {
+          id: claim.id,
           playerId: claim.playerId,
           playerName: claim.playerName,
           cardId: claim.cardId,

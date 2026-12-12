@@ -86,17 +86,68 @@ test('claimant leaving mid-claim returns card to deck', () => {
   conserved(room, total);
 });
 
-test('offline voters do not block a claim', () => {
+test('offline voter keeps the claim open (no free pass for bluffs); timeout auto-accepts', () => {
   const room = mk(3);
   E.startGame(room);
   const cur = E.currentPlayer(room);
   const [v1, v2] = room.players.filter((p) => p.id !== cur.id);
   E.playCardAction(room, cur.id, cur.hand[0], 'Film');
-  E.voteClaimAction(room, v1.id, 'accept');
-  assert.ok(room.pendingClaim);
+  E.voteClaimAction(room, v1.id, 'accept', room.pendingClaim.id);
   E.setPlayerConnected(room, v2.id, false);
-  E.resolveClaimIfReady(room);
+  assert.ok(room.pendingClaim, 'still waiting on the offline voter');
+  E.claimTimeout(room);
   assert.equal(room.pendingClaim, null);
+});
+
+test('prototype-key difficulty is rejected', () => {
+  for (const bad of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    const room = E.createRoom('ABCDE', { id: 'h', name: 'H' }, { difficulty: bad });
+    E.updateSettings(room, { difficulty: bad });
+    assert.equal(room.settings.difficulty, 'medium');
+    E.addBotToRoom(room);
+    E.startGame(room);
+    assert.ok(room.players[0].hand.length > 0);
+    assert.ok(room.discardPile[0].charId);
+  }
+});
+
+test('stale vote for an earlier claim does not hit the next claim', () => {
+  const room = mk(3);
+  E.startGame(room);
+  const p1 = E.currentPlayer(room);
+  E.playCardAction(room, p1.id, p1.hand[0], 'Film A');
+  const firstId = room.pendingClaim.id;
+  E.claimTimeout(room);
+  const p2 = E.currentPlayer(room);
+  E.playCardAction(room, p2.id, p2.hand[0], 'Film B');
+  const voter = room.players.find((p) => p.id !== p2.id);
+  const res = E.voteClaimAction(room, voter.id, 'challenge', firstId);
+  assert.ok(res.stale);
+  assert.ok(room.pendingClaim, 'second claim untouched');
+});
+
+test('next round after opponent left returns to lobby cleanly', () => {
+  const room = mk(2);
+  E.startGame(room);
+  room.status = 'finished';
+  E.removePlayerFromRoom(room, 'p1');
+  assert.equal(room.status, 'lobby');
+  assert.ok(E.nextRound(room).error);
+  assert.equal(room.players[0].hand.length, 0);
+});
+
+test('offline current player gets a short turn', () => {
+  const room = mk(2);
+  E.startGame(room);
+  const cur = E.currentPlayer(room);
+  E.setPlayerConnected(room, cur.id, false);
+  assert.ok(room.turnDeadline - Date.now() <= E.OFFLINE_TURN_MS + 50);
+});
+
+test('names strip invisible / bidi characters', () => {
+  const room = mk(1);
+  E.addHumanPlayer(room, { id: 'z', name: 'Ab\u200b\u202Ec' });
+  assert.equal(room.players[1].name, 'Abc');
 });
 
 test('challenge on non-DB claim: card back + penalty, turn passes', () => {

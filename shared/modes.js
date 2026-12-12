@@ -96,8 +96,12 @@ export const DIFFICULTIES = {
 export const DIFFICULTY_ORDER = ['easy', 'medium', 'hard'];
 export const DEFAULT_DIFFICULTY = 'medium';
 
+export function isDifficulty(id) {
+  return typeof id === 'string' && Object.hasOwn(DIFFICULTIES, id);
+}
+
 export function getDifficulty(id) {
-  return DIFFICULTIES[id] || DIFFICULTIES[DEFAULT_DIFFICULTY];
+  return isDifficulty(id) ? DIFFICULTIES[id] : DIFFICULTIES[DEFAULT_DIFFICULTY];
 }
 
 /**
@@ -106,7 +110,7 @@ export function getDifficulty(id) {
  * deal never fails and there is always something left to draw.
  */
 export function cardPoolFor(difficultyId, minCards = 0) {
-  const size = Math.min(TOTAL, Math.max(getDifficulty(difficultyId).poolSize, minCards));
+  const size = Math.min(TOTAL, Math.max(getDifficulty(difficultyId).poolSize, Number(minCards) || 0));
   return EASE_RANKING.slice(0, size);
 }
 

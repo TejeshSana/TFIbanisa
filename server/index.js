@@ -21,4 +21,9 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
 }
 
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
-process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
+// State may be inconsistent after an uncaught exception: log and exit so the
+// process manager (Docker / systemd / PM2 / Render) restarts us cleanly.
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err);
+  process.exit(1);
+});

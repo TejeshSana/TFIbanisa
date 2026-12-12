@@ -5,15 +5,15 @@ import { createGameServer } from '../server/app.js';
 
 let srv, url;
 test.before(async () => {
-  srv = createGameServer({ lobbyGraceMs: 400, gameGraceMs: 600, botDelayMs: 30, emptyRoomTtlMs: 800 });
+  srv = createGameServer({ lobbyGraceMs: 400, gameGraceMs: 600, botDelayMs: 30, emptyRoomTtlMs: 800, hostHandoffMs: 150, maxCreatesPerIp: 1000, maxSocketsPerIp: 1000 });
   await new Promise((r) => srv.server.listen(0, r));
   url = `http://localhost:${srv.server.address().port}`;
 });
 test.after(() => srv.close());
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-function client(token) {
-  const s = ioc(url, { auth: token ? { token } : {}, transports: ['websocket'], forceNew: true, reconnection: false });
+function client(token, extra = {}) {
+  const s = ioc(url, { auth: token ? { token, ...extra } : { ...extra }, transports: ['websocket'], forceNew: true, reconnection: false });
   s.states = [];
   s.on('room:state', (st) => s.states.push(st));
   return new Promise((r) => s.on('connect', () => r(s)));
@@ -84,6 +84,16 @@ test('host disconnect keeps host; explicit leave transfers host', async () => {
   await emit(a, 'room:leave');
   await until(() => last(b).hostId === jb.playerId);
   b.disconnect(); a.disconnect();
+});
+
+test('offline host hands over to an online player', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana' });
+  const b = await client();
+  const jb = await emit(b, 'room:join', { code: ca.code, name: 'Bala' });
+  a.disconnect();
+  await until(() => last(b).hostId === jb.playerId, 1500);
+  b.disconnect();
 });
 
 test('non-host cannot change settings / start; bad payloads do not crash', async () => {
@@ -166,4 +176,68 @@ test('4 humans, random concurrent actions with drops/reconnects: server stays co
     assert.equal(room.players.length, 4, 'no player should be dropped');
   }
   players.forEach((p) => p.s.disconnect());
+});
+
+test('background tab auto-reconnect cannot steal the seat from the active tab', async () => {
+  const a = await client(null, { tabId: 'tabAAAAAA' });
+  const ca = await emit(a, 'room:create', { name: 'Ana' });
+  // Tab B explicitly takes over (fresh page load).
+  const b = await client(ca.token, { tabId: 'tabBBBBBB', takeover: true });
+  await until(() => last(b)?.code === ca.code);
+  // Tab A's dead socket comes back automatically (no takeover flag).
+  a.disconnect();
+  let busy = false;
+  const a2 = ioc(url, { auth: { token: ca.token, tabId: 'tabAAAAAA', takeover: false }, transports: ['websocket'], forceNew: true, reconnection: false });
+  a2.on('session:replaced', () => (busy = true));
+  await until(() => busy);
+  const r = await emit(b, 'room:sync');
+  assert.ok(r.ok, 'B still owns the seat');
+  a2.disconnect(); b.disconnect();
+});
+
+test('host handoff retries when someone comes back online later', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana' });
+  const b = await client();
+  const jb = await emit(b, 'room:join', { code: ca.code, name: 'Bala' });
+  b.disconnect();
+  await wait(50);
+  a.disconnect();
+  await wait(250); // handoff timer fires with nobody online
+  const b2 = await client(jb.token);
+  await until(() => last(b2)?.hostId === jb.playerId, 1500);
+  b2.disconnect();
+});
+
+test('session:leave removes a seat by token (leave pressed while offline)', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana' });
+  const b = await client();
+  const jb = await emit(b, 'room:join', { code: ca.code, name: 'Bala' });
+  b.disconnect();
+  const c = await client();
+  await emit(c, 'session:leave', { token: jb.token });
+  await until(() => last(a).players.length === 1);
+  a.disconnect(); c.disconnect();
+});
+
+test('reconnect churn does not stall bots', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana', bots: 1 });
+  const b = await client();
+  const jb = await emit(b, 'room:join', { code: ca.code, name: 'Bala' });
+  await emit(a, 'game:start');
+  const room = srv.rooms.get(ca.code);
+  // Force a bot turn.
+  room.currentTurnIndex = room.players.findIndex((p) => p.isBot);
+  srv.io.emit('noop');
+  await emit(a, 'room:sync');
+  const startLen = room.logs.length;
+  const startTop = room.discardPile.length + room.deck.length;
+  let bs = b;
+  const churn = setInterval(async () => { bs.disconnect(); bs = await client(jb.token); }, 10);
+  await wait(400);
+  clearInterval(churn);
+  assert.ok(room.logs.length > startLen || room.discardPile.length + room.deck.length !== startTop || room.pendingClaim || !room.players[room.currentTurnIndex].isBot, 'bot acted');
+  a.disconnect(); bs.disconnect();
 });

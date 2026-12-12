@@ -26,12 +26,18 @@ const DEFAULTS = {
   lobbyGraceMs: 2 * 60 * 1000, // offline player kept in lobby
   gameGraceMs: 5 * 60 * 1000, // offline player kept during a round
   botDelayMs: 1300,
+  hostHandoffMs: 20 * 1000, // offline host hands over to an online human
   emptyRoomTtlMs: 10 * 60 * 1000, // room with no connected humans
   rateLimit: { capacity: 30, refillPerSec: 15 },
-  maxRooms: 2000
+  maxRooms: 2000,
+  maxSocketsPerIp: 40,
+  maxCreatesPerIp: 20, // room creations per IP per window
+  createWindowMs: 10 * 60 * 1000,
+  soloLobbyTtlMs: 3 * 60 * 1000 // lobby where the creator left and nobody else ever joined
 };
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
+const TAB_RE = /^[A-Za-z0-9_-]{6,64}$/;
 const CODE_RE = /^[A-Z0-9]{4,6}$/;
 
 export function createGameServer(options = {}) {
@@ -61,6 +67,40 @@ export function createGameServer(options = {}) {
   const roomTimers = new Map();
   /** playerId -> removal timer */
   const graceTimers = new Map();
+  /** ip -> open socket count */
+  const ipSockets = new Map();
+  /** ip -> timestamps of recent room creations */
+  const ipCreates = new Map();
+
+  const trustProxy = process.env.TRUST_PROXY === '1';
+  function clientIp(socket) {
+    if (trustProxy) {
+      const fwd = socket.handshake.headers['x-forwarded-for'];
+      if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim();
+    }
+    return socket.handshake.address || 'unknown';
+  }
+
+  function allowCreate(ip) {
+    const now = Date.now();
+    const list = (ipCreates.get(ip) || []).filter((t) => now - t < cfg.createWindowMs);
+    if (list.length >= cfg.maxCreatesPerIp) {
+      ipCreates.set(ip, list);
+      return false;
+    }
+    list.push(now);
+    ipCreates.set(ip, list);
+    return true;
+  }
+  const ipSweep = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, list] of ipCreates) {
+      const fresh = list.filter((t) => now - t < cfg.createWindowMs);
+      if (fresh.length) ipCreates.set(ip, fresh);
+      else ipCreates.delete(ip);
+    }
+  }, 60 * 1000);
+  ipSweep.unref();
 
   const newToken = () => randomBytes(24).toString('base64url');
   const newPlayerId = () => `p_${randomBytes(8).toString('hex')}`;
@@ -102,7 +142,12 @@ export function createGameServer(options = {}) {
   function scheduleRoomTimers(room) {
     const code = room.code;
     const t = timersFor(code);
-    ['bot', 'claim', 'turn'].forEach((k) => clearTimer(code, k));
+    ['claim', 'turn'].forEach((k) => clearTimer(code, k));
+    const cur = room.status === 'playing' && !room.pendingClaim ? engine.currentPlayer(room) : null;
+    const botKey = cur?.isBot ? `${cur.id}:${room.turnDeadline}` : null;
+    // Keep a pending bot move if it's still the same bot turn, so state
+    // broadcasts (e.g. reconnect churn) can't postpone bots forever.
+    if (t.bot && t.botKey !== botKey) clearTimer(code, 'bot');
     if (room.status !== 'playing') return;
 
     if (room.pendingClaim && room.claimDeadline) {
@@ -116,9 +161,11 @@ export function createGameServer(options = {}) {
       return;
     }
 
-    const cur = engine.currentPlayer(room);
-    if (cur?.isBot) {
+    if (botKey && !t.bot) {
+      t.botKey = botKey;
       t.bot = setTimeout(() => {
+        t.bot = null;
+        t.botKey = null;
         const r = rooms.get(code);
         if (!r) return;
         engine.runBotTurn(r);
@@ -163,8 +210,22 @@ export function createGameServer(options = {}) {
       return;
     }
     if (!t.empty) {
-      t.empty = setTimeout(() => destroyRoom(room.code), cfg.emptyRoomTtlMs);
+      const ttl = room.status === 'lobby' && !room.everJoined ? cfg.soloLobbyTtlMs : cfg.emptyRoomTtlMs;
+      t.empty = setTimeout(() => destroyRoom(room.code), ttl);
     }
+  }
+
+  /** If the host has been offline long enough, hand over to an online human. */
+  function maybeHandoffHost(room) {
+    const host = room.players.find((p) => p.id === room.hostId);
+    if (!host || host.connected || !room.hostOfflineAt) return false;
+    if (Date.now() - room.hostOfflineAt < cfg.hostHandoffMs) return false;
+    const next = room.players.find((p) => !p.isBot && p.connected);
+    if (!next) return false;
+    room.hostId = next.id;
+    room.hostOfflineAt = null;
+    engine.addLog(room, `${host.name} is offline — ${next.name} is now the host`);
+    return true;
   }
 
   function clearGrace(playerId) {
@@ -185,7 +246,7 @@ export function createGameServer(options = {}) {
 
   // ------------------------------------------------------------ session helpers
 
-  function attachSocket(socket, { token, playerId, code }) {
+  function attachSocket(socket, { token, playerId, code, tabId }) {
     const prev = liveSocket.get(playerId);
     if (prev && prev !== socket.id) {
       const old = io.sockets.sockets.get(prev);
@@ -201,31 +262,45 @@ export function createGameServer(options = {}) {
     socket.data.code = code;
     socket.data.token = token;
     socket.join(code);
+    const s = sessions.get(token);
+    if (s && tabId) s.tabId = tabId;
     clearGrace(playerId);
   }
 
   function startSession(socket, room, playerId) {
     const token = newToken();
-    sessions.set(token, { playerId, code: room.code });
-    attachSocket(socket, { token, playerId, code: room.code });
+    sessions.set(token, { playerId, code: room.code, tabId: socket.data.tabId || null });
+    attachSocket(socket, { token, playerId, code: room.code, tabId: socket.data.tabId });
     return token;
   }
 
-  function tryResume(socket, token) {
-    if (typeof token !== 'string' || !TOKEN_RE.test(token)) return false;
+  /**
+   * Resume a seat. Returns 'ok' | 'invalid' | 'busy'.
+   * 'busy' = another tab owns this seat and is online; an automatic reconnect
+   * from a background tab must not steal it. Only an explicit takeover (fresh
+   * page load or "Play here instead") may.
+   */
+  function tryResume(socket, token, { tabId, takeover } = {}) {
+    if (typeof token !== 'string' || !TOKEN_RE.test(token)) return 'invalid';
     const s = sessions.get(token);
-    if (!s) return false;
+    if (!s) return 'invalid';
     const room = rooms.get(s.code);
     if (!room || !room.players.some((p) => p.id === s.playerId)) {
       sessions.delete(token);
-      return false;
+      return 'invalid';
     }
-    attachSocket(socket, { token, playerId: s.playerId, code: s.code });
+    const liveSid = liveSocket.get(s.playerId);
+    const ownerOnline = liveSid && liveSid !== socket.id && io.sockets.sockets.get(liveSid)?.connected;
+    if (ownerOnline && !takeover && s.tabId && s.tabId !== tabId) return 'busy';
+
+    attachSocket(socket, { token, playerId: s.playerId, code: s.code, tabId });
     engine.setPlayerConnected(room, s.playerId, true);
+    if (room.hostId === s.playerId) room.hostOfflineAt = null;
+    else maybeHandoffHost(room);
     checkRoomEmpty(room);
     socket.emit('session:resumed', { code: room.code, playerId: s.playerId });
     sync(room);
-    return true;
+    return 'ok';
   }
 
   /** If this socket is already seated somewhere, leave that seat first. */
@@ -283,17 +358,58 @@ export function createGameServer(options = {}) {
 
   // ------------------------------------------------------------ connection
 
+  io.use((socket, next) => {
+    const ip = clientIp(socket);
+    const n = ipSockets.get(ip) || 0;
+    if (n >= cfg.maxSocketsPerIp) return next(new Error('Too many connections from your network'));
+    ipSockets.set(ip, n + 1);
+    socket.data.ip = ip;
+    socket.once('disconnect', () => {
+      const left = (ipSockets.get(ip) || 1) - 1;
+      if (left <= 0) ipSockets.delete(ip);
+      else ipSockets.set(ip, left);
+    });
+    next();
+  });
+
   io.on('connection', (socket) => {
-    const resumed = tryResume(socket, socket.handshake.auth?.token);
-    if (!resumed && socket.handshake.auth?.token) socket.emit('session:invalid');
+    const auth = socket.handshake.auth || {};
+    socket.data.tabId = typeof auth.tabId === 'string' && TAB_RE.test(auth.tabId) ? auth.tabId : null;
+    if (auth.token) {
+      const r = tryResume(socket, auth.token, { tabId: socket.data.tabId, takeover: auth.takeover === true });
+      if (r === 'invalid') socket.emit('session:invalid');
+      else if (r === 'busy') socket.emit('session:replaced');
+    }
 
     on(
       socket,
       'session:resume',
-      ({ token }, reply) => {
+      ({ token, takeover }, reply) => {
         if (socket.data.playerId) return reply({ ok: true, code: socket.data.code, playerId: socket.data.playerId });
-        if (tryResume(socket, token)) return reply({ ok: true, code: socket.data.code, playerId: socket.data.playerId });
+        const r = tryResume(socket, token, { tabId: socket.data.tabId, takeover: takeover === true });
+        if (r === 'ok') return reply({ ok: true, code: socket.data.code, playerId: socket.data.playerId });
+        if (r === 'busy') return reply({ error: 'Open in another tab', code: 'BUSY' });
         return reply({ error: 'Session expired', code: 'NO_SESSION' });
+      },
+      { needsRoom: false }
+    );
+
+    // Leave a seat by token (used when "Leave" was pressed while offline).
+    on(
+      socket,
+      'session:leave',
+      ({ token }, reply) => {
+        const s = typeof token === 'string' && TOKEN_RE.test(token) ? sessions.get(token) : null;
+        const room = s && rooms.get(s.code);
+        if (room && room.players.some((p) => p.id === s.playerId)) {
+          if (socket.data.playerId === s.playerId) {
+            socket.leave(room.code);
+            socket.data.playerId = null;
+            socket.data.code = null;
+          }
+          removePlayer(room, s.playerId, 'left the table');
+        }
+        reply({ ok: true });
       },
       { needsRoom: false }
     );
@@ -303,6 +419,7 @@ export function createGameServer(options = {}) {
       'room:create',
       ({ name, settings, bots }, reply) => {
         if (rooms.size >= cfg.maxRooms) return reply({ error: 'Server is busy, try again shortly' });
+        if (!allowCreate(socket.data.ip)) return reply({ error: 'Too many tables opened from your network. Try again later.' });
         leaveCurrentSeat(socket);
         let code = engine.generateRoomCode();
         while (rooms.has(code)) code = engine.generateRoomCode();
@@ -333,6 +450,7 @@ export function createGameServer(options = {}) {
         const res = engine.addHumanPlayer(room, { id: playerId, name });
         if (res.error) return reply(res);
         leaveCurrentSeat(socket);
+        room.everJoined = true;
         const token = startSession(socket, room, playerId);
         checkRoomEmpty(room);
         sync(room);
@@ -404,8 +522,8 @@ export function createGameServer(options = {}) {
       sync(room);
       reply({ ok: true });
     });
-    on(socket, 'game:voteClaim', (room, player, { decision }, reply) =>
-      result(room, engine.voteClaimAction(room, player.id, decision), reply)
+    on(socket, 'game:voteClaim', (room, player, { decision, claimId }, reply) =>
+      result(room, engine.voteClaimAction(room, player.id, decision, claimId), reply)
     );
 
     on(socket, 'room:sync', (room, player, _d, reply) => {
@@ -421,10 +539,20 @@ export function createGameServer(options = {}) {
       const room = rooms.get(code);
       if (!room) return;
       engine.setPlayerConnected(room, playerId, false);
-      // A voter going offline must not block a pending claim.
-      if (room.pendingClaim) engine.resolveClaimIfReady(room);
 
       const grace = room.status === 'lobby' ? cfg.lobbyGraceMs : cfg.gameGraceMs;
+      if (room.hostId === playerId) {
+        room.hostOfflineAt = Date.now();
+        const t = timersFor(code);
+        clearTimeout(t.host);
+        t.host = setTimeout(() => {
+          t.host = null;
+          const r = rooms.get(code);
+          // If nobody is online now, the next player to reconnect triggers it.
+          if (r && maybeHandoffHost(r)) sync(r);
+        }, cfg.hostHandoffMs);
+      }
+
       clearGrace(playerId);
       graceTimers.set(
         playerId,
@@ -469,6 +597,7 @@ export function createGameServer(options = {}) {
     for (const code of [...rooms.keys()]) destroyRoom(code);
     for (const t of graceTimers.values()) clearTimeout(t);
     graceTimers.clear();
+    clearInterval(ipSweep);
     io.close();
     return new Promise((resolve) => server.close(() => resolve()));
   }
