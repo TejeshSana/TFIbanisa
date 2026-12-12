@@ -167,7 +167,7 @@ export default function GameTable({
   else status = <span>Waiting on {activePlayer?.name}…</span>;
 
   return (
-    <div className={`app-shell table-shell ${isMyTurn ? 'my-turn' : ''}`}>
+    <div className={`app-shell table-shell ${isMyTurn ? 'my-turn' : ''} ${selectedCardId && isMyTurn ? 'composing' : ''}`}>
       <div className="cinema-bg" />
 
       <header className="top-nav compact">
