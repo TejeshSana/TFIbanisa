@@ -3,6 +3,25 @@ import { io } from 'socket.io-client';
 
 const SESSION_KEY = 'tfi.session.v2';
 const PENDING_LEAVE_KEY = 'tfi.pendingLeave';
+// Per-tab: "I chose Back to home in this tab", so a reload here must not
+// steal the seat back from the tab that took it over.
+const DETACHED_KEY = 'tfi.detachedToken';
+
+function readDetached() {
+  try {
+    return sessionStorage.getItem(DETACHED_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeDetached(token) {
+  try {
+    if (token) sessionStorage.setItem(DETACHED_KEY, token);
+    else sessionStorage.removeItem(DETACHED_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 // One id per page load (not sessionStorage: "Duplicate tab" copies that).
 const TAB_ID = (globalThis.crypto?.randomUUID?.() || `${Date.now()}${Math.random()}`).replace(/[^A-Za-z0-9]/g, '').slice(0, 32);
@@ -28,7 +47,9 @@ const ls = {
 function readSession() {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const s = raw ? JSON.parse(raw) : null;
+    if (s?.token && s.token === readDetached()) return null;
+    return s;
   } catch {
     return null;
   }
@@ -72,6 +93,7 @@ export function useGameSocket({ onState, onNotice } = {}) {
   const takeoverRef = useRef(true);
 
   const setSession = useCallback((next) => {
+    if (next) writeDetached(null);
     sessionRef.current = next;
     writeSession(next);
     setSessionState(next);
@@ -144,14 +166,29 @@ export function useGameSocket({ onState, onNotice } = {}) {
     const wake = () => {
       if (document.visibilityState !== 'visible' || replacedRef.current) return;
       if (!socket.connected) socket.connect();
-      else if (sessionRef.current) socket.emit('room:sync', {}, () => {});
+      else if (!sessionRef.current) setConnected(true);
+      else {
+        // A half-dead socket may still claim to be connected: if the sync
+        // isn't acknowledged quickly, force a fresh connection.
+        socket.timeout(4000).emit('room:sync', {}, (err) => {
+          if (!err) setConnected(true); // the socket survived a short outage
+          else if (!replacedRef.current) {
+            socket.disconnect();
+            socket.connect();
+          }
+        });
+      }
     };
+    // The browser knows the network is gone long before a heartbeat times out.
+    const offline = () => setConnected(false);
+    window.addEventListener('offline', offline);
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
     window.addEventListener('pageshow', wake);
     window.addEventListener('focus', wake);
 
     return () => {
+      window.removeEventListener('offline', offline);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
       window.removeEventListener('pageshow', wake);
@@ -186,7 +223,8 @@ export function useGameSocket({ onState, onNotice } = {}) {
 
   const leave = useCallback(async () => {
     if (replacedRef.current) {
-      // Seat lives on in the other tab; just forget it here.
+      // Seat lives on in the other tab; just forget it here (and on reload).
+      writeDetached(sessionRef.current?.token);
       replacedRef.current = false;
       setReplaced(false);
       sessionRef.current = null;

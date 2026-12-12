@@ -49,11 +49,11 @@ export function createGameServer(options = {}) {
   const corsOrigin = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : '*';
   const io = new Server(server, {
     cors: { origin: corsOrigin },
-    // Background tabs (esp. mobile) throttle JS. A generous pingTimeout keeps
-    // the socket alive across short tab switches; anything longer is handled by
-    // token resume below.
-    pingInterval: 20000,
-    pingTimeout: 45000,
+    // Dead connections are detected in ~30s. Short tab switches survive the
+    // heartbeat; anything longer is handled by token resume below, so a
+    // dropped socket never costs the player their seat.
+    pingInterval: 10000,
+    pingTimeout: 20000,
     maxHttpBufferSize: 16 * 1024
   });
 
@@ -75,8 +75,13 @@ export function createGameServer(options = {}) {
   const trustProxy = process.env.TRUST_PROXY === '1';
   function clientIp(socket) {
     if (trustProxy) {
+      // The right-most entry is the one our (single) trusted proxy appended;
+      // anything to its left is client-controlled and can be spoofed.
       const fwd = socket.handshake.headers['x-forwarded-for'];
-      if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim();
+      if (typeof fwd === 'string' && fwd) {
+        const hops = fwd.split(',').map((x) => x.trim()).filter(Boolean);
+        if (hops.length) return hops[hops.length - 1];
+      }
     }
     return socket.handshake.address || 'unknown';
   }
@@ -120,6 +125,7 @@ export function createGameServer(options = {}) {
 
   function sync(room) {
     if (!rooms.has(room.code)) return;
+    watchHost(room);
     emitState(room);
     scheduleRoomTimers(room);
   }
@@ -212,6 +218,30 @@ export function createGameServer(options = {}) {
     if (!t.empty) {
       const ttl = room.status === 'lobby' && !room.everJoined ? cfg.soloLobbyTtlMs : cfg.emptyRoomTtlMs;
       t.empty = setTimeout(() => destroyRoom(room.code), ttl);
+    }
+  }
+
+  /**
+   * Track when the current host went offline (whatever made them host: room
+   * creation, a leave/transfer, or a disconnect) and hand over once they've
+   * been gone for hostHandoffMs and someone else is online.
+   */
+  function watchHost(room) {
+    const host = room.players.find((p) => p.id === room.hostId);
+    if (!host || host.connected) {
+      room.hostOfflineAt = null;
+      return;
+    }
+    if (!room.hostOfflineAt) room.hostOfflineAt = Date.now();
+    if (maybeHandoffHost(room)) return;
+    const t = timersFor(room.code);
+    if (!t.host) {
+      const wait = Math.max(0, room.hostOfflineAt + cfg.hostHandoffMs - Date.now()) + 5;
+      t.host = setTimeout(() => {
+        t.host = null;
+        const r = rooms.get(room.code);
+        if (r) sync(r); // re-runs watchHost → handoff or reschedule
+      }, wait);
     }
   }
 
@@ -322,7 +352,13 @@ export function createGameServer(options = {}) {
     b.tokens = Math.min(cfg.rateLimit.capacity, b.tokens + ((now - b.at) / 1000) * cfg.rateLimit.refillPerSec);
     b.at = now;
     socket.data.bucket = b;
-    if (b.tokens < 1) return false;
+    if (b.tokens < 1) {
+      socket.data.rejected = (socket.data.rejected || 0) + 1;
+      // A client that keeps hammering after being told to slow down is cut off.
+      if (socket.data.rejected > 60) socket.disconnect(true);
+      return false;
+    }
+    socket.data.rejected = 0;
     b.tokens -= 1;
     return true;
   }
@@ -335,7 +371,10 @@ export function createGameServer(options = {}) {
     socket.on(event, (payload, cb) => {
       const reply = typeof cb === 'function' ? cb : typeof payload === 'function' ? payload : () => {};
       const data = payload && typeof payload === 'object' ? payload : {};
-      if (!allow(socket)) return reply({ error: 'Slow down a little!' });
+      if (!allow(socket)) {
+        if (socket.data.rejected <= 3) reply({ error: 'Slow down a little!' });
+        return undefined;
+      }
       try {
         if (!needsRoom) return handler(data, reply);
         const room = rooms.get(socket.data.code);
@@ -419,6 +458,7 @@ export function createGameServer(options = {}) {
       'room:create',
       ({ name, settings, bots }, reply) => {
         if (rooms.size >= cfg.maxRooms) return reply({ error: 'Server is busy, try again shortly' });
+        if (name != null && typeof name !== 'string') return reply({ error: 'Invalid name' });
         if (!allowCreate(socket.data.ip)) return reply({ error: 'Too many tables opened from your network. Try again later.' });
         leaveCurrentSeat(socket);
         let code = engine.generateRoomCode();
@@ -541,18 +581,6 @@ export function createGameServer(options = {}) {
       engine.setPlayerConnected(room, playerId, false);
 
       const grace = room.status === 'lobby' ? cfg.lobbyGraceMs : cfg.gameGraceMs;
-      if (room.hostId === playerId) {
-        room.hostOfflineAt = Date.now();
-        const t = timersFor(code);
-        clearTimeout(t.host);
-        t.host = setTimeout(() => {
-          t.host = null;
-          const r = rooms.get(code);
-          // If nobody is online now, the next player to reconnect triggers it.
-          if (r && maybeHandoffHost(r)) sync(r);
-        }, cfg.hostHandoffMs);
-      }
-
       clearGrace(playerId);
       graceTimers.set(
         playerId,

@@ -175,6 +175,11 @@ export default function App() {
     });
   };
 
+  const showConnBanner = Boolean(session && !connected && !replaced);
+  useEffect(() => {
+    document.body.classList.toggle('has-conn-banner', showConnBanner);
+  }, [showConnBanner]);
+
   // --------------------------------------------------------------- render
   let screen;
   if (replaced) {
@@ -252,7 +257,7 @@ export default function App() {
 
   return (
     <>
-      {session && !connected && !replaced && (
+      {showConnBanner && (
         <div className="connection-banner" role="status">
           <WifiOff size={15} />
           <span>Reconnecting… your seat and cards are saved.</span>

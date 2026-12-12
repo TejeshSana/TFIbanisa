@@ -53,7 +53,7 @@ export function generateRoomCode() {
 
 /** Strip control chars / angle brackets, collapse whitespace, clamp length. */
 export function cleanText(value, max) {
-  return String(value ?? '')
+  return (typeof value === 'string' ? value : '')
     .replace(/[\u0000-\u001f\u007f<>]|\p{Cf}/gu, '')
     .replace(/\s+/g, ' ')
     .trim()

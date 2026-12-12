@@ -102,7 +102,7 @@ export default function TfiCard({
         )}
 
         <div className="card-info">
-          <div className="card-name">{char.name}</div>
+          <div className={`card-name ${char.name.length > 13 ? 'long' : ''}`}>{char.name}</div>
           {subLabel && <div className="card-tagline">{subLabel}</div>}
         </div>
       </div>

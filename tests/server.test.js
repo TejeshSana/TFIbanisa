@@ -118,9 +118,15 @@ test('non-host cannot change settings / start; bad payloads do not crash', async
 test('rate limiter rejects floods', async () => {
   const a = await client();
   await emit(a, 'room:create', { name: 'Ana' });
-  const results = await Promise.all(Array.from({ length: 80 }, () => emit(a, 'room:sync')));
+  const results = await Promise.all(
+    Array.from({ length: 50 }, () => new Promise((r) => a.timeout(500).emit('room:sync', {}, (err, res) => r(err ? 'noack' : res))))
+  );
   assert.ok(results.some((r) => r.error === 'Slow down a little!'));
-  a.disconnect();
+  // Keep hammering → server cuts the socket off.
+  let dropped = false;
+  a.on('disconnect', () => (dropped = true));
+  for (let i = 0; i < 200 && !dropped; i++) a.emit('room:sync', {});
+  await until(() => dropped);
 });
 
 test('solo vs bots full game reaches a winner (easy)', async () => {
@@ -240,4 +246,41 @@ test('reconnect churn does not stall bots', async () => {
   clearInterval(churn);
   assert.ok(room.logs.length > startLen || room.discardPile.length + room.deck.length !== startTop || room.pendingClaim || !room.players[room.currentTurnIndex].isBot, 'bot acted');
   a.disconnect(); bs.disconnect();
+});
+
+test('offline host is replaced when a new player joins (no one was online before)', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana', bots: 1 });
+  a.disconnect();
+  await wait(250);
+  const c = await client();
+  const jc = await emit(c, 'room:join', { code: ca.code, name: 'Chandu' });
+  await until(() => last(c)?.hostId === jc.playerId, 1500);
+  c.disconnect();
+});
+
+test('host transfer to an offline player still hands over later', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana' });
+  const b = await client();
+  await emit(b, 'room:join', { code: ca.code, name: 'Bala' });
+  const c = await client();
+  const jc = await emit(c, 'room:join', { code: ca.code, name: 'Chandu' });
+  b.disconnect();
+  c.disconnect();
+  await wait(30);
+  await emit(a, 'room:leave');
+  const c2 = await client(jc.token);
+  await until(() => last(c2)?.hostId === jc.playerId, 1500);
+  a.disconnect(); c2.disconnect();
+});
+
+test('bad name type does not drop an existing seat', async () => {
+  const a = await client();
+  const ca = await emit(a, 'room:create', { name: 'Ana' });
+  const r = await emit(a, 'room:create', { name: { toString: 'x' } });
+  assert.ok(r.error);
+  assert.equal((await emit(a, 'room:sync')).ok, true);
+  assert.ok(srv.rooms.get(ca.code));
+  a.disconnect();
 });

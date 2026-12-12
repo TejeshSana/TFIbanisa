@@ -2225,8 +2225,46 @@ button:disabled {
     order: 0;
     width: auto;
   }
-  .opponents-strip,
   .pile-label {
+    display: none;
+  }
+  .table-main {
+    gap: 4px;
+    padding-top: 4px;
+  }
+  .opponents-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    justify-content: flex-start;
+    flex-shrink: 0;
+  }
+  .seat-pill {
+    padding: 2px 8px 2px 2px;
+    flex-shrink: 0;
+  }
+  .hand-header {
+    display: none;
+  }
+  /* compact play bar: input + slap on one row */
+  .play-bar {
+    flex-wrap: nowrap;
+    padding: 6px 8px;
+  }
+  .play-bar .hint-chips {
+    display: none;
+  }
+  .play-input-wrap {
+    min-width: 0;
+    flex: 1;
+  }
+  .slap-btn {
+    width: auto;
+  }
+  .accept-btn,
+  .challenge-btn {
+    min-height: 44px;
+  }
+  .claim-card-preview {
     display: none;
   }
   .tfi-card.size-lg {
@@ -2268,5 +2306,185 @@ button:disabled {
   .top-nav.compact .nav-actions .icon-btn {
     width: 34px;
     height: 34px;
+  }
+}
+
+
+/* ---------- QA round 2 fixes ---------- */
+
+/* Hero columns must never grow wider than the screen. */
+@media (min-width: 901px) {
+  .hero-container {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  }
+}
+@media (max-width: 900px) {
+  .hero-container {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.hero-heading,
+.hero-copy,
+.marquee-pill {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.marquee-pill span {
+  min-width: 0;
+}
+
+/* Vote panel is a fixed bottom sheet on every screen size, so nothing can
+   cover its buttons. */
+.claim-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + var(--safe-bottom));
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - 16px));
+  z-index: 90;
+}
+@keyframes sheetUp {
+  from {
+    transform: translate(-50%, 16px);
+    opacity: 0;
+  }
+  to {
+    transform: translate(-50%, 0);
+    opacity: 1;
+  }
+}
+.claim-banner {
+  animation: sheetUp 0.25s var(--ease);
+}
+/* Modals scroll instead of clipping (landscape victory panel). */
+.modal-backdrop {
+  overflow-y: auto;
+}
+.modal-panel {
+  max-height: 92vh;
+  max-height: 92dvh;
+}
+.victory-panel,
+.confirm-panel {
+  overflow-y: auto;
+}
+
+/* Desktop: leave room above the top opponent's card fan. */
+@media (min-width: 901px) {
+  .center-felt {
+    padding-top: 34px;
+  }
+}
+
+/* Reconnect banner pushes content down instead of covering the header. */
+body.has-conn-banner .app-shell {
+  padding-top: calc(34px + var(--safe-top));
+}
+
+/* Long names shrink instead of being cut off. */
+.card-name.long {
+  font-size: 15px;
+}
+.size-sm .card-name.long {
+  font-size: 12px;
+}
+.size-lg .card-name.long {
+  font-size: 18px;
+}
+.card-era {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.card-top-bar {
+  min-width: 0;
+  gap: 4px;
+}
+.card-category-pill {
+  flex-shrink: 0;
+}
+
+/* Tap targets */
+.draw-cta {
+  min-height: 36px;
+}
+.hint-chip {
+  min-height: 34px;
+}
+.segmented button {
+  min-height: 40px;
+}
+.icon-btn.tiny {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+}
+@media (max-width: 640px) {
+  .top-nav.compact .nav-actions .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .top-nav.compact .nav-actions {
+    gap: 2px;
+  }
+  /* Get players to the form faster on phones. */
+  .hero-showcase {
+    display: none;
+  }
+  .hero-heading {
+    font-size: clamp(30px, 9vw, 44px);
+  }
+  .hero-copy {
+    font-size: 14px;
+  }
+  .hero-container {
+    padding-top: 16px;
+    gap: 18px;
+  }
+  /* very narrow: let the play bar give the table more room */
+  .play-bar .hint-chips span {
+    display: none;
+  }
+}
+@media (max-width: 380px) {
+  .play-bar-pair {
+    font-size: 12px;
+  }
+  .tfi-card.size-lg {
+    width: 112px;
+    height: 160px;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .card-name,
+  .card-name.long {
+    font-size: 12px;
+  }
+  .card-era {
+    display: none;
+  }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .table-shell .top-nav {
+    flex-wrap: nowrap;
+  }
+  .table-shell .turn-pill {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+  .table-shell .turn-pill > span:first-child {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .table-shell .nav-actions {
+    flex: 0 0 auto;
+  }
+  .table-shell .brand-sub {
+    display: none;
   }
 }
