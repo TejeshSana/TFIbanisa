@@ -106,5 +106,6 @@ export const CHARACTER_IMAGES = {
   "srikanth": "/images/cards/srikanth.jpg",
   "posani": "/images/cards/posani.jpg",
   "naresh": "/images/cards/naresh.jpg",
-  "jayasudha": "/images/cards/jayasudha.png"
+  "jayasudha": "/images/cards/jayasudha.png",
+  "vivek-athreya": "/images/cards/vivek-athreya.jpg"
 };

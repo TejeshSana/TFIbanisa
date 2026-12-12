@@ -103,7 +103,7 @@ export default function TfiCard({
 
         <div className="card-info">
           <div className="card-name">{char.name}</div>
-          <div className="card-tagline">{subLabel || char.tagline}</div>
+          {subLabel && <div className="card-tagline">{subLabel}</div>}
         </div>
       </div>
     </button>
