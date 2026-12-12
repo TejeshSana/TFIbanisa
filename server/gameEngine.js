@@ -1,34 +1,41 @@
+/**
+ * Pure game rules for TFI Banisa. No timers, no sockets: every function takes a
+ * room object, mutates it, and returns a result. The socket layer (server/app.js)
+ * owns timers and networking, which keeps this file easy to unit-test.
+ *
+ * Invariant (checked in tests): every card id is in exactly one place —
+ * the deck, the discard pile, a player's hand, or the pending claim.
+ */
 import { randomInt } from 'crypto';
-import { CHARACTERS, CHARACTER_MAP, findSharedMovies, verifySharedMovie } from '../shared/tfiData.js';
+import { CHARACTER_MAP, findSharedMovies, verifySharedMovie } from '../shared/tfiData.js';
+import {
+  CLAIM_SECONDS,
+  DEFAULT_DIFFICULTY,
+  DIFFICULTIES,
+  HAND_SIZES,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  TURN_SECONDS,
+  VERIFICATION_MODES,
+  cardPoolFor,
+  getDifficulty
+} from '../shared/modes.js';
 
-const BOT_NAMES = [
-  'Brahmi Bot',
-  'Jakkanna Bot',
-  'Guruji Bot',
-  'Power Bot',
-  'Rebel Bot',
-  'Icon Bot',
-  'Rowdy Bot'
-];
+const BOT_NAMES = ['Brahmi Bot', 'Jakkanna Bot', 'Guruji Bot', 'Power Bot', 'Rebel Bot', 'Icon Bot', 'Rowdy Bot'];
 
-const AVATAR_COLORS = [
-  '#f5c542',
-  '#f472b6',
-  '#38d9a9',
-  '#60a5fa',
-  '#fb923c',
-  '#c084fc',
-  '#f87171',
-  '#a3e635'
-];
+const AVATAR_COLORS = ['#f5c542', '#f472b6', '#38d9a9', '#60a5fa', '#fb923c', '#c084fc', '#f87171', '#a3e635'];
+
+const MAX_LOGS = 40;
+export const NAME_MAX = 20;
+export const MOVIE_MAX = 80;
+
+// ---------------------------------------------------------------- helpers
 
 export function shuffle(arr) {
   const copy = [...arr];
-  for (let pass = 0; pass < 2; pass++) {
-    for (let i = copy.length - 1; i > 0; i--) {
-      const j = randomInt(0, i + 1);
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-    }
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = randomInt(0, i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
 }
@@ -36,113 +43,232 @@ export function shuffle(arr) {
 export function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
-  for (let i = 0; i < 5; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
+  for (let i = 0; i < 5; i++) code += chars[randomInt(0, chars.length)];
   return code;
 }
 
-export function createRoom(code, hostId, hostName) {
+/** Strip control chars / angle brackets, collapse whitespace, clamp length. */
+export function cleanText(value, max) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+function uniqueName(room, wanted) {
+  const taken = new Set(room.players.map((p) => p.name.toLowerCase()));
+  if (!taken.has(wanted.toLowerCase())) return wanted;
+  for (let n = 2; n < 100; n++) {
+    const candidate = `${wanted.slice(0, NAME_MAX - 3)} ${n}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${wanted.slice(0, NAME_MAX - 5)} ${randomInt(100, 999)}`;
+}
+
+function nextAvatarColor(room) {
+  const used = new Set(room.players.map((p) => p.avatarColor));
+  return AVATAR_COLORS.find((c) => !used.has(c)) || AVATAR_COLORS[room.players.length % AVATAR_COLORS.length];
+}
+
+function makePlayer(room, { id, name, isBot }) {
   return {
-    code,
-    hostId,
-    status: 'lobby',
-    round: 1,
-    settings: {
-      handSize: 6,
-      verificationMode: 'classic', // 'classic' | 'verified'
-      maxPlayers: 8
-    },
-    players: [
-      {
-        id: hostId,
-        name: hostName.trim().slice(0, 20) || 'Host',
-        isBot: false,
-        avatarColor: AVATAR_COLORS[0],
-        hand: [],
-        connected: true,
-        score: 0
-      }
-    ],
-    deck: [],
-    discardPile: [],
-    currentTurnIndex: 0,
-    pendingClaim: null,
-    winner: null,
-    lastAction: `${hostName} opened the table`,
-    logs: [`${hostName} opened room ${code}`]
+    id,
+    name: uniqueName(room, name),
+    isBot: Boolean(isBot),
+    avatarColor: nextAvatarColor(room),
+    hand: [],
+    connected: true,
+    score: 0
   };
 }
 
 export function addLog(room, text) {
   room.lastAction = text;
   room.logs.unshift({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `${Date.now().toString(36)}-${randomInt(0, 1e6).toString(36)}`,
     text,
-    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    at: Date.now()
   });
-  if (room.logs.length > 30) room.logs.length = 30;
+  if (room.logs.length > MAX_LOGS) room.logs.length = MAX_LOGS;
 }
 
-export function addBotToRoom(room) {
-  if (room.players.length >= room.settings.maxPlayers) {
-    return { error: 'Table is full (max 8 players)' };
+function charName(id) {
+  return CHARACTER_MAP[id]?.name || id;
+}
+
+
+// ---------------------------------------------------------------- room setup
+
+export function createRoom(code, host, settings = {}) {
+  const room = {
+    code,
+    hostId: host.id,
+    status: 'lobby', // 'lobby' | 'playing' | 'finished'
+    round: 1,
+    settings: { handSize: 6, verificationMode: 'classic', difficulty: DEFAULT_DIFFICULTY },
+    players: [],
+    deck: [],
+    discardPile: [],
+    currentTurnIndex: 0,
+    pendingClaim: null,
+    winner: null,
+    turnDeadline: null,
+    recentlyDealt: new Set(),
+    lastAction: '',
+    logs: [],
+    createdAt: Date.now()
+  };
+  const hostName = cleanText(host.name, NAME_MAX) || 'Host';
+  room.players.push(makePlayer(room, { id: host.id, name: hostName, isBot: false }));
+  addLog(room, `${room.players[0].name} opened table ${code}`);
+  updateSettings(room, settings, { silent: true });
+  return room;
+}
+
+/** Validates and applies host settings. Unknown / invalid values are ignored. */
+export function updateSettings(room, settings = {}, { silent = false } = {}) {
+  if (room.status === 'playing') return { error: 'Settings can only change between rounds' };
+  if (!settings || typeof settings !== 'object') return { error: 'Invalid settings' };
+  const s = room.settings;
+  const handSize = Number(settings.handSize);
+  if (HAND_SIZES.includes(handSize)) s.handSize = handSize;
+  if (VERIFICATION_MODES.includes(settings.verificationMode)) s.verificationMode = settings.verificationMode;
+  if (DIFFICULTIES[settings.difficulty] && settings.difficulty !== s.difficulty) {
+    s.difficulty = settings.difficulty;
+    if (!silent) addLog(room, `Difficulty set to ${DIFFICULTIES[s.difficulty].name}`);
   }
-  const usedNames = new Set(room.players.map((p) => p.name));
-  const available = BOT_NAMES.find((n) => !usedNames.has(n)) || `TFI Bot ${room.players.length + 1}`;
-  const botId = `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  room.players.push({
-    id: botId,
-    name: available,
-    isBot: true,
-    avatarColor: AVATAR_COLORS[room.players.length % AVATAR_COLORS.length],
-    hand: [],
-    connected: true,
-    score: 0
-  });
-  addLog(room, `${available} joined the table`);
   return { ok: true };
 }
 
-export function removePlayerFromRoom(room, playerId) {
-  const idx = room.players.findIndex((p) => p.id === playerId);
-  if (idx === -1) return;
-  const [removed] = room.players.splice(idx, 1);
-  addLog(room, `${removed.name} left the table`);
-
-  if (room.hostId === playerId && room.players.length > 0) {
-    const nextHuman = room.players.find((p) => !p.isBot) || room.players[0];
-    room.hostId = nextHuman.id;
-    addLog(room, `${nextHuman.name} is now the host`);
-  }
-
-  if (room.status === 'playing' && room.players.length > 0) {
-    if (room.currentTurnIndex >= room.players.length) {
-      room.currentTurnIndex = 0;
-    }
-    if (room.pendingClaim && room.pendingClaim.playerId === playerId) {
-      room.pendingClaim = null;
-    }
-  }
+export function addHumanPlayer(room, { id, name }) {
+  if (room.status !== 'lobby') return { error: 'Game already in progress — wait for the next round.' };
+  if (room.players.length >= MAX_PLAYERS) return { error: `Table is full (max ${MAX_PLAYERS} players)` };
+  if (room.players.some((p) => p.id === id)) return { ok: true, already: true };
+  const clean = cleanText(name, NAME_MAX) || 'Player';
+  const player = makePlayer(room, { id, name: clean, isBot: false });
+  room.players.push(player);
+  addLog(room, `${player.name} joined the table`);
+  return { ok: true, player };
 }
 
-export const TURN_TIMEOUT_MS = 60000;
+export function addBotToRoom(room, id) {
+  if (room.status !== 'lobby') return { error: 'Add bots between rounds' };
+  if (room.players.length >= MAX_PLAYERS) return { error: `Table is full (max ${MAX_PLAYERS} players)` };
+  const used = new Set(room.players.map((p) => p.name));
+  const name = BOT_NAMES.find((n) => !used.has(n)) || `TFI Bot ${room.players.length + 1}`;
+  const botId = id || `bot-${Date.now().toString(36)}-${randomInt(0, 1e6).toString(36)}`;
+  const bot = makePlayer(room, { id: botId, name, isBot: true });
+  room.players.push(bot);
+  addLog(room, `${bot.name} joined the table`);
+  return { ok: true, player: bot };
+}
 
-function resetTurnDeadline(room) {
+export function setPlayerConnected(room, playerId, connected) {
+  const p = room.players.find((x) => x.id === playerId);
+  if (!p || p.connected === connected) return false;
+  p.connected = connected;
+  addLog(room, connected ? `${p.name} reconnected` : `${p.name} lost connection — holding their seat`);
+  return true;
+}
+
+/** Players (other than the claimant) whose vote we wait for. */
+export function eligibleVoters(room, claimantId) {
+  return room.players.filter((p) => !p.isBot && p.connected && p.id !== claimantId);
+}
+
+export function removePlayerFromRoom(room, playerId, reason = 'left the table') {
+  const idx = room.players.findIndex((p) => p.id === playerId);
+  if (idx === -1) return { error: 'Player not found' };
+  const [removed] = room.players.splice(idx, 1);
+  addLog(room, `${removed.name} ${reason}`);
+
+  // Cards go back to the bottom of the deck so nothing is lost.
+  if (removed.hand.length) room.deck.push(...removed.hand);
+  removed.hand = [];
+
+  if (room.hostId === playerId && room.players.length > 0) {
+    const nextHost = room.players.find((p) => !p.isBot && p.connected) || room.players.find((p) => !p.isBot);
+    if (nextHost) {
+      room.hostId = nextHost.id;
+      addLog(room, `${nextHost.name} is now the host`);
+    }
+  }
+
+  if (room.status !== 'playing') return { ok: true };
+
+  if (room.players.length < MIN_PLAYERS) {
+    endRoundWithoutWinner(room, 'Not enough players left — round ended.');
+    return { ok: true, ended: true };
+  }
+
+  const claim = room.pendingClaim;
+  if (claim && claim.playerId === playerId) {
+    room.deck.push(claim.cardId);
+    room.pendingClaim = null;
+    room.claimDeadline = null;
+    addLog(room, `${removed.name}'s claim was cancelled`);
+  }
+
+  // Keep the turn pointing at the right person after the splice.
+  if (idx < room.currentTurnIndex) {
+    room.currentTurnIndex -= 1;
+  } else if (idx === room.currentTurnIndex) {
+    if (room.currentTurnIndex >= room.players.length) room.currentTurnIndex = 0;
+    if (!room.pendingClaim) resetTurnDeadline(room);
+  }
+
+  if (room.pendingClaim) resolveClaimIfReady(room);
+  return { ok: true };
+}
+
+function endRoundWithoutWinner(room, message) {
+  for (const p of room.players) {
+    room.deck.push(...p.hand);
+    p.hand = [];
+  }
+  if (room.pendingClaim) room.deck.push(room.pendingClaim.cardId);
+  room.status = 'lobby';
+  room.pendingClaim = null;
+  room.claimDeadline = null;
+  room.turnDeadline = null;
+  room.winner = null;
+  room.discardPile = [];
+  room.deck = [];
+  addLog(room, message);
+}
+
+// ---------------------------------------------------------------- turns
+
+function resetTurnDeadline(room, now = Date.now()) {
   room.turnDeadline =
-    room.status === 'playing' && !room.pendingClaim ? Date.now() + TURN_TIMEOUT_MS : null;
+    room.status === 'playing' && !room.pendingClaim ? now + TURN_SECONDS * 1000 : null;
+}
+
+function advanceTurn(room) {
+  if (room.players.length === 0) return;
+  room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+  resetTurnDeadline(room);
+}
+
+export function currentPlayer(room) {
+  return room.players[room.currentTurnIndex] || null;
 }
 
 export function startGame(room) {
-  if (room.players.length < 2) {
+  if (room.status === 'playing') return { error: 'Round already in progress' };
+  if (room.players.length < MIN_PLAYERS) {
     return { error: 'Need at least 2 players (or add an AI Bot) to start!' };
   }
-  if (!room.recentlyDealt) room.recentlyDealt = new Set();
-
-  const allIds = CHARACTERS.map((c) => c.id);
-  const handSize = Number(room.settings.handSize) || 6;
+  const { handSize, difficulty } = room.settings;
   const neededForDeal = room.players.length * handSize + 1;
+  // Easy/Medium use a smaller pool; top it up if a big table needs more cards
+  // (deal + at least 12 to draw from).
+  const allIds = cardPoolFor(difficulty, neededForDeal + 12);
+  const poolSet = new Set(allIds);
+  for (const id of room.recentlyDealt) if (!poolSet.has(id)) room.recentlyDealt.delete(id);
 
+  // Prefer cards that were not dealt last round so rounds feel different.
   let fresh = shuffle(allIds.filter((id) => !room.recentlyDealt.has(id)));
   if (fresh.length < neededForDeal) {
     room.recentlyDealt.clear();
@@ -157,24 +283,34 @@ export function startGame(room) {
   }
 
   const firstCard = deck.shift();
-  if (firstCard) room.recentlyDealt.add(firstCard);
+  room.recentlyDealt.add(firstCard);
   room.deck = deck;
-  room.discardPile = [
-    {
-      charId: firstCard,
-      playedBy: 'Table',
-      movieName: 'Opening Card',
-      verified: true
-    }
-  ];
-  room.currentTurnIndex = 0;
+  room.discardPile = [{ charId: firstCard, playedBy: 'Table', movieName: 'Opening Card', verified: true }];
+  // Rotate who starts each round so the host doesn't always go first.
+  room.currentTurnIndex = (room.round - 1) % room.players.length;
   room.pendingClaim = null;
+  room.claimDeadline = null;
   room.winner = null;
   room.status = 'playing';
   resetTurnDeadline(room);
 
-  const firstChar = CHARACTER_MAP[firstCard]?.name || firstCard;
-  addLog(room, `Round ${room.round} started! Opening card: ${firstChar}`);
+  addLog(
+    room,
+    `Round ${room.round} (${getDifficulty(difficulty).name} · ${allIds.length} cards) started! Opening card: ${charName(firstCard)}`
+  );
+  return { ok: true };
+}
+
+export function nextRound(room) {
+  if (room.status !== 'finished') return { error: 'Round is not finished yet' };
+  room.round += 1;
+  room.status = 'lobby';
+  return startGame(room);
+}
+
+export function returnToLobby(room) {
+  if (room.status === 'lobby') return { ok: true };
+  endRoundWithoutWinner(room, 'Host returned the table to the lobby');
   return { ok: true };
 }
 
@@ -182,224 +318,232 @@ function drawOneCard(room) {
   if (room.deck.length === 0) {
     if (room.discardPile.length <= 1) return null;
     const top = room.discardPile.pop();
-    const recycled = room.discardPile.map((d) => d.charId);
-    room.deck = shuffle(recycled);
+    room.deck = shuffle(room.discardPile.map((d) => d.charId));
     room.discardPile = [top];
     addLog(room, 'Discard pile reshuffled into the deck!');
   }
   return room.deck.shift() || null;
 }
 
-export function drawCardAction(room, playerId) {
+function assertTurn(room, playerId) {
   if (room.status !== 'playing') return { error: 'Game is not active' };
-  if (room.pendingClaim) return { error: 'Resolve the current claim first' };
+  if (room.pendingClaim) return { error: 'Wait for the current claim to be resolved' };
+  const cur = currentPlayer(room);
+  if (!cur || cur.id !== playerId) return { error: 'Not your turn' };
+  return { player: cur };
+}
 
-  const currentPlayer = room.players[room.currentTurnIndex];
-  if (!currentPlayer || currentPlayer.id !== playerId) {
-    return { error: 'Not your turn' };
-  }
-
+export function drawCardAction(room, playerId) {
+  const check = assertTurn(room, playerId);
+  if (check.error) return check;
   const cardId = drawOneCard(room);
   if (cardId) {
-    currentPlayer.hand.push(cardId);
-    addLog(room, `${currentPlayer.name} had no match and drew a card`);
+    check.player.hand.push(cardId);
+    addLog(room, `${check.player.name} had no match and drew a card`);
   } else {
-    addLog(room, `${currentPlayer.name} passed (deck empty)`);
+    addLog(room, `${check.player.name} passed (deck empty)`);
   }
-
-  room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
-  resetTurnDeadline(room);
-  return { ok: true };
+  advanceTurn(room);
+  return { ok: true, cardId };
 }
 
 export function skipTurnTimeout(room) {
   if (room.status !== 'playing' || room.pendingClaim || room.players.length === 0) return null;
-  const currentPlayer = room.players[room.currentTurnIndex];
-  if (currentPlayer) {
+  const cur = currentPlayer(room);
+  const secs = TURN_SECONDS;
+  if (cur) {
     const penalty = drawOneCard(room);
-    if (penalty) {
-      currentPlayer.hand.push(penalty);
-      addLog(room, `⏱️ ${currentPlayer.name} ran out of time (60s) — drew 1 penalty card & turn skipped!`);
-    } else {
-      addLog(room, `⏱️ ${currentPlayer.name} ran out of time (60s) — turn skipped!`);
-    }
+    if (penalty) cur.hand.push(penalty);
+    addLog(room, `⏱️ ${cur.name} ran out of time (${secs}s)${penalty ? ' — drew 1 penalty card' : ''} & turn skipped`);
   }
-  room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
-  resetTurnDeadline(room);
+  advanceTurn(room);
   return { ok: true };
 }
 
+// ---------------------------------------------------------------- claims
+
 export function playCardAction(room, playerId, cardId, movieName) {
-  if (room.status !== 'playing') return { error: 'Game is not active' };
-  if (room.pendingClaim) return { error: 'Wait for the current claim to be resolved' };
+  const check = assertTurn(room, playerId);
+  if (check.error) return check;
+  const player = check.player;
 
-  const currentPlayer = room.players[room.currentTurnIndex];
-  if (!currentPlayer || currentPlayer.id !== playerId) {
-    return { error: 'Not your turn' };
-  }
+  const cardIdx = player.hand.indexOf(cardId);
+  if (cardIdx === -1) return { error: 'Card not in your hand' };
 
-  const cardIdx = currentPlayer.hand.indexOf(cardId);
-  if (cardIdx === -1) {
-    return { error: 'Card not in your hand' };
-  }
-
-  const trimmedMovie = String(movieName || '').trim();
-  if (!trimmedMovie) {
-    return { error: 'Please name the movie!' };
-  }
+  const movie = cleanText(movieName, MOVIE_MAX);
+  if (!movie) return { error: 'Please name the movie!' };
 
   const topCard = room.discardPile[room.discardPile.length - 1];
-  const dbCheck = verifySharedMovie(topCard.charId, cardId, trimmedMovie);
+  const dbCheck = verifySharedMovie(topCard.charId, cardId, movie);
+  const claimedTitle = dbCheck.matched ? dbCheck.movie.title : movie;
 
-  // Remove card from hand temporarily and create pendingClaim so players can check/vote
-  currentPlayer.hand.splice(cardIdx, 1);
-
-  const otherHumans = room.players.filter((p) => !p.isBot && p.id !== playerId);
-  if (otherHumans.length === 0) {
-    // Solo vs AI bots: bots auto-accept if DB matches, or if verified mode is off
-    return finalizeClaimAccept(room, {
-      playerId,
-      playerName: currentPlayer.name,
-      cardId,
-      movieName: dbCheck.matched ? dbCheck.movie.title : trimmedMovie,
-      dbMatch: dbCheck.matched
-    });
-  }
-
-  room.pendingClaim = {
+  player.hand.splice(cardIdx, 1);
+  const claim = {
     playerId,
-    playerName: currentPlayer.name,
+    playerName: player.name,
     cardId,
-    movieName: dbCheck.matched ? dbCheck.movie.title : trimmedMovie,
-    votes: {},
+    movieName: claimedTitle,
     dbMatch: dbCheck.matched,
     dbMovieTitle: dbCheck.movie?.title || null,
+    votes: {},
     createdAt: Date.now()
   };
-  resetTurnDeadline(room);
 
-  const charName = CHARACTER_MAP[cardId]?.name || cardId;
+  // Nobody to vote (solo vs bots, or everyone else is offline) → bots accept.
+  if (eligibleVoters(room, playerId).length === 0) {
+    return finalizeClaimAccept(room, claim);
+  }
+
+  room.pendingClaim = claim;
+  room.turnDeadline = null;
+  room.claimDeadline = Date.now() + CLAIM_SECONDS * 1000;
   const dbNote =
-    room.settings.verificationMode === 'verified'
-      ? dbCheck.matched
-        ? ' [✓ TFI DB Verified]'
-        : ' [⚠ Not in TFI DB]'
-      : '';
-  addLog(
-    room,
-    `${currentPlayer.name} played ${charName} claiming "${room.pendingClaim.movieName}"${dbNote} — Accept or Challenge?`
-  );
+    room.settings.verificationMode === 'verified' ? (dbCheck.matched ? ' [✓ TFI DB Verified]' : ' [⚠ Not in TFI DB]') : '';
+  addLog(room, `${player.name} played ${charName(cardId)} claiming "${claimedTitle}"${dbNote} — Accept or Challenge?`);
   return { ok: true, pending: true };
 }
 
-export function finalizeClaimAccept(room, claimData) {
-  const player = room.players.find((p) => p.id === claimData.playerId);
-  const charName = CHARACTER_MAP[claimData.cardId]?.name || claimData.cardId;
-
+export function finalizeClaimAccept(room, claim, note) {
+  const player = room.players.find((p) => p.id === claim.playerId);
   room.discardPile.push({
-    charId: claimData.cardId,
-    playedBy: claimData.playerName,
-    movieName: claimData.movieName,
-    verified: Boolean(claimData.dbMatch)
+    charId: claim.cardId,
+    playedBy: claim.playerName,
+    movieName: claim.movieName,
+    verified: Boolean(claim.dbMatch)
   });
   room.pendingClaim = null;
-
-  addLog(room, `Accepted! ${claimData.playerName} matched ${charName} via "${claimData.movieName}"`);
+  room.claimDeadline = null;
+  addLog(room, `${note ? `${note}! ` : 'Accepted! '}${claim.playerName} matched ${charName(claim.cardId)} via "${claim.movieName}"`);
 
   if (player && player.hand.length === 0) {
     room.status = 'finished';
     room.winner = { id: player.id, name: player.name };
     player.score += 1;
-    resetTurnDeadline(room);
+    room.turnDeadline = null;
     addLog(room, `🏆 ${player.name} emptied their hand and won Round ${room.round}!`);
-    return { ok: true, won: true };
+    return { ok: true, accepted: true, won: true };
   }
 
-  room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
-  resetTurnDeadline(room);
-  return { ok: true };
+  // Keep turn order anchored to the claimant even if seats changed meanwhile.
+  const claimantIdx = room.players.findIndex((p) => p.id === claim.playerId);
+  if (claimantIdx !== -1) room.currentTurnIndex = claimantIdx;
+  advanceTurn(room);
+  return { ok: true, accepted: true };
+}
+
+function rejectClaim(room, claim, message) {
+  const claimant = room.players.find((p) => p.id === claim.playerId);
+  if (claimant) {
+    claimant.hand.push(claim.cardId);
+    const penalty = drawOneCard(room);
+    if (penalty) claimant.hand.push(penalty);
+  } else {
+    room.deck.push(claim.cardId);
+  }
+  room.pendingClaim = null;
+  room.claimDeadline = null;
+  addLog(room, `${message} — ${claim.playerName} takes the card back + 1 penalty card.`);
+  const claimantIdx = room.players.findIndex((p) => p.id === claim.playerId);
+  if (claimantIdx !== -1) room.currentTurnIndex = claimantIdx;
+  advanceTurn(room);
+  return { ok: true, rejected: true };
+}
+
+/** Accept the pending claim if every eligible voter has accepted. */
+export function resolveClaimIfReady(room) {
+  const claim = room.pendingClaim;
+  if (!claim) return null;
+  const voters = eligibleVoters(room, claim.playerId);
+  if (voters.every((p) => claim.votes[p.id] === 'accept')) {
+    return finalizeClaimAccept(room, claim);
+  }
+  return null;
+}
+
+export function claimTimeout(room) {
+  if (!room.pendingClaim) return null;
+  addLog(room, 'No challenge in time — claim auto-accepted');
+  return finalizeClaimAccept(room, room.pendingClaim);
 }
 
 export function voteClaimAction(room, voterId, decision) {
-  if (!room.pendingClaim) return { error: 'No pending claim' };
   const claim = room.pendingClaim;
+  if (!claim) return { error: 'No pending claim' };
   if (voterId === claim.playerId) return { error: 'You cannot vote on your own play' };
-
   const voter = room.players.find((p) => p.id === voterId);
-  if (!voter) return { error: 'Player not found' };
+  if (!voter || voter.isBot) return { error: 'Player not found' };
 
   if (decision === 'challenge') {
-    // Check if our TFI database proves the claim is 100% real!
     if (claim.dbMatch) {
-      addLog(
-        room,
-        `${voter.name} challenged, but TFI DB verified "${claim.dbMovieTitle}"! Play stands!`
-      );
-      return finalizeClaimAccept(room, claim);
+      return finalizeClaimAccept(room, claim, `${voter.name} challenged, but the TFI DB verified "${claim.dbMovieTitle}"`);
     }
-
-    // Challenge succeeds: player takes card back + draws 1 penalty card!
-    const claimant = room.players.find((p) => p.id === claim.playerId);
-    if (claimant) {
-      claimant.hand.push(claim.cardId);
-      const penalty = drawOneCard(room);
-      if (penalty) claimant.hand.push(penalty);
-    }
-    room.pendingClaim = null;
-    addLog(
-      room,
-      `❌ ${voter.name} challenged ${claim.playerName}'s "${claim.movieName}"! Card returned + 1 penalty card drawn.`
-    );
-    room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
-    resetTurnDeadline(room);
-    return { ok: true, challenged: true };
+    return rejectClaim(room, claim, `❌ ${voter.name} challenged ${claim.playerName}'s "${claim.movieName}"`);
   }
 
   if (decision === 'accept') {
     claim.votes[voterId] = 'accept';
-    const otherHumans = room.players.filter((p) => !p.isBot && p.id !== claim.playerId);
-    const allAccepted = otherHumans.every((p) => claim.votes[p.id] === 'accept');
-    if (allAccepted) {
-      return finalizeClaimAccept(room, claim);
-    }
-    return { ok: true, waiting: true };
+    return resolveClaimIfReady(room) || { ok: true, waiting: true };
   }
 
   return { error: 'Invalid vote' };
 }
 
+// ---------------------------------------------------------------- bots
+
 export function runBotTurn(room) {
   if (room.status !== 'playing' || room.pendingClaim) return null;
-  const current = room.players[room.currentTurnIndex];
-  if (!current || !current.isBot) return null;
+  const cur = currentPlayer(room);
+  if (!cur || !cur.isBot) return null;
 
   const topCard = room.discardPile[room.discardPile.length - 1];
-  for (const cardId of current.hand) {
-    const matches = findSharedMovies(topCard.charId, cardId);
-    if (matches.length > 0) {
-      const chosen = matches[Math.floor(Math.random() * matches.length)];
-      return playCardAction(room, current.id, cardId, chosen.title);
-    }
-  }
+  const playable = shuffle(cur.hand)
+    .map((cardId) => ({ cardId, matches: findSharedMovies(topCard.charId, cardId) }))
+    .filter((x) => x.matches.length > 0);
 
-  return drawCardAction(room, current.id);
+  if (playable.length > 0) {
+    const pick = playable[0];
+    const film = pick.matches[randomInt(0, pick.matches.length)];
+    return playCardAction(room, cur.id, pick.cardId, film.title);
+  }
+  return drawCardAction(room, cur.id);
 }
 
-export function sanitizeRoomForPlayer(room, viewerId) {
+// ---------------------------------------------------------------- views
+
+/** What one player is allowed to see. Other players' hands are never sent. */
+export function sanitizeRoomForPlayer(room, viewerId, now = Date.now()) {
   const topCard = room.discardPile[room.discardPile.length - 1] || null;
+  const claim = room.pendingClaim;
+  const showDb = room.settings.verificationMode === 'verified';
+  const cur = room.status === 'playing' ? currentPlayer(room) : null;
+
   return {
     code: room.code,
     hostId: room.hostId,
     status: room.status,
     round: room.round,
-    settings: room.settings,
+    settings: { ...room.settings },
+    poolSize: cardPoolFor(room.settings.difficulty).length,
     deckCount: room.deck.length,
     topCard,
+    recentPlays: room.discardPile.slice(-5).reverse(),
     discardCount: room.discardPile.length,
-    currentTurnPlayerId: room.players[room.currentTurnIndex]?.id || null,
-    turnDeadline: room.turnDeadline || null,
-    turnRemainingMs: room.turnDeadline ? Math.max(0, room.turnDeadline - Date.now()) : null,
-    pendingClaim: room.pendingClaim,
+    currentTurnPlayerId: cur?.id || null,
+    turnRemainingMs: room.turnDeadline ? Math.max(0, room.turnDeadline - now) : null,
+    claimRemainingMs: claim && room.claimDeadline ? Math.max(0, room.claimDeadline - now) : null,
+    pendingClaim: claim
+      ? {
+          playerId: claim.playerId,
+          playerName: claim.playerName,
+          cardId: claim.cardId,
+          movieName: claim.movieName,
+          dbMatch: showDb ? claim.dbMatch : undefined,
+          acceptedBy: Object.keys(claim.votes),
+          waitingOn: eligibleVoters(room, claim.playerId)
+            .filter((p) => claim.votes[p.id] !== 'accept')
+            .map((p) => p.id)
+        }
+      : null,
     winner: room.winner,
     lastAction: room.lastAction,
     logs: room.logs,
@@ -409,9 +553,20 @@ export function sanitizeRoomForPlayer(room, viewerId) {
       isBot: p.isBot,
       avatarColor: p.avatarColor,
       handCount: p.hand.length,
-      hand: p.id === viewerId ? p.hand : undefined,
+      hand: p.id === viewerId ? [...p.hand] : undefined,
       score: p.score,
       connected: p.connected
     }))
   };
+}
+
+/** Test/debug helper: count every card across all locations. */
+export function countCards(room) {
+  const all = [
+    ...room.deck,
+    ...room.discardPile.map((d) => d.charId),
+    ...room.players.flatMap((p) => p.hand),
+    ...(room.pendingClaim ? [room.pendingClaim.cardId] : [])
+  ];
+  return { total: all.length, unique: new Set(all).size };
 }

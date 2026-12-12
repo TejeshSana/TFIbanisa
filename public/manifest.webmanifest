@@ -1,0 +1,10 @@
+{
+  "name": "TFI Banisa Online",
+  "short_name": "TFI Banisa",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#120307",
+  "theme_color": "#120307",
+  "orientation": "any",
+  "icons": []
+}

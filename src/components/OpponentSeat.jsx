@@ -1,12 +1,12 @@
 import React from 'react';
-import { Bot } from 'lucide-react';
+import { Bot, WifiOff } from 'lucide-react';
 
 export default function OpponentSeat({ player, isTurn, secondsLeft }) {
   const visibleCards = Math.min(Math.max(player.handCount || 0, 0), 8);
   const mid = (visibleCards - 1) / 2;
 
   return (
-    <div className={`table-seat ${isTurn ? 'active-turn' : ''}`}>
+    <div className={`table-seat ${isTurn ? 'active-turn' : ''} ${player.connected === false ? 'offline' : ''}`}>
       <div className="seat-fan" aria-hidden="true">
         {Array.from({ length: visibleCards }).map((_, idx) => {
           const offset = idx - mid;
@@ -33,6 +33,7 @@ export default function OpponentSeat({ player, isTurn, secondsLeft }) {
         <div className="seat-info">
           <div className="seat-name">
             {player.name}
+            {player.connected === false && <WifiOff size={11} className="offline-icon" aria-label="offline" />}
             {isTurn && secondsLeft !== null && (
               <span className={`seat-timer ${secondsLeft <= 10 ? 'urgent' : ''}`}>
                 {secondsLeft}s
